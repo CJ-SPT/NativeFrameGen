@@ -27,7 +27,9 @@ Only local first-person raids are captured, including magnified scopes. Opening 
 
 ## Checking performance
 
-Search `BepInEx/LogOutput.log` for `Native Frame Generation`. The plugin logs the selected backend, rendering dimensions and periodic submission statistics. The in-game FPS counter tracks original frames. `submitted/s` includes generated frames. Windows may skip submissions, and DXGI display samples can be incomplete. The plugin leaves monitor settings and frame limits alone.
+Enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager to log capture state changes, frame statistics and session summaries. This is off by default. Startup messages, warnings and errors remain visible.
+
+Search `BepInEx/LogOutput.log` for `Native Frame Generation`. The in-game FPS counter tracks original frames. `submitted/s` includes generated frames. Windows may skip submissions, and DXGI display samples can be incomplete. The plugin leaves monitor settings and frame limits alone.
 
 Start at 2x. At 90 game FPS a 180 Hz display already has room for only one extra frame per input. Additional generation costs GPU time and can increase input delay. The tests below measure synthetic output and submissions. In-raid smoothness, latency, optics, HUD quality and the live dropdown still need game testing.
 

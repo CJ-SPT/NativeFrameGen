@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using BepInEx.Configuration;
 using BepInEx.Logging;
 using EFT.UI.Settings;
 using HarmonyLib;
@@ -11,7 +12,8 @@ using GameTask = Il2CppSystem.Threading.Tasks.Task;
 
 namespace NativeFrameGen;
 
-internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, ManualLogSource log, bool sdr) : IDisposable
+internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, ManualLogSource log,
+    bool sdr, ConfigEntry<bool> debugLogging) : IDisposable
 {
     private const string Title = "Frame Generation";
     private const string Description =
@@ -100,7 +102,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         Refresh();
         UpdateAvailability();
         _unsubscribe = row.DropDown.OnValueChanged.Subscribe(new Action<int>(Changed));
-        log.LogInfo($"Added Frame Generation to Graphics ({choices.Length} choices).");
+        if (debugLogging.Value) log.LogInfo($"Added Frame Generation to Graphics ({choices.Length} choices).");
     }
 
     private string? BlockReason(GraphicsSettingsTab tab)

@@ -25,6 +25,7 @@ public sealed class Plugin : BasePlugin
 {
     private const string Id = "com.cj.nativeframegen";
     private ConfigEntry<bool> _hud = null!;
+    private ConfigEntry<bool> _debugLogging = null!;
     private ModeSetting _mode = null!;
     private GenerationMode _current;
     private GraphicsMenu? _menu;
@@ -60,12 +61,20 @@ public sealed class Plugin : BasePlugin
         var choices = Availability.Modes(max);
         _mode = new ModeSetting(Config, choices);
         _hud = Config.Bind("Advanced", "SeparateHUD", true, "Supply the pre-UI scene. Disable if HUD extraction causes artifacts.");
+        _debugLogging = Config.Bind("Advanced", "DebugLogging", false,
+            "Log capture state changes, session summaries and periodic frame statistics for troubleshooting.");
+        _debugLogging.SettingChanged += (_, _) =>
+        {
+            // Start a fresh sample when diagnostics are enabled mid-raid.
+            _state = null;
+            _report = 0;
+        };
         // Build 48982 restores HDROutputSettings.main via an invalid IL2CPP array.
         // The Unity player declares its output mode in boot.config before the game loads.
         string boot = Path.Combine(Application.dataPath, "boot.config");
         _sdr = File.Exists(boot) && Array.Exists(File.ReadAllLines(boot),
             line => line.Trim().Equals("hdr-display-enabled=0", StringComparison.OrdinalIgnoreCase));
-        _menu = new GraphicsMenu(_mode, choices, Log, _sdr);
+        _menu = new GraphicsMenu(_mode, choices, Log, _sdr, _debugLogging);
         _menu.Install(new Harmony(Id));
         var driver = AddComponent<FrameDriver>();
         driver.Owner = this;
@@ -75,7 +84,7 @@ public sealed class Plugin : BasePlugin
 
     private void State(string state)
     {
-        if (_state == state) return;
+        if (!_debugLogging.Value || _state == state) return;
         _state = state;
         Log.LogInfo(state);
     }
@@ -166,18 +175,20 @@ public sealed class Plugin : BasePlugin
                 _capture.Initialize(GetForegroundWindow(), shader);
                 _sent = 0;
                 _report = 0;
-                Log.LogInfo($"Initialized {_current}, {size.x}x{size.y} to {w}x{h}, {(dlss != null ? "DLSS" : "FSR 3")}, separate HUD {_hud.Value}.");
+                if (_debugLogging.Value)
+                    Log.LogInfo($"Initialized {_current}, {size.x}x{size.y} to {w}x{h}, {(dlss != null ? "DLSS" : "FSR 3")}, separate HUD {_hud.Value}.");
             }
             var stats = _capture.Stats;
             if (stats.Failed != 0) throw new InvalidOperationException(_bridge!.Error());
             if (stats.RequireCopy != 0 && !_capture.UseBlit)
             {
-                Log.LogInfo("Direct display target unavailable. Switching to the Unity end-of-frame copy.");
+                if (_debugLogging.Value)
+                    Log.LogInfo("Direct display target unavailable. Switching to the Unity end-of-frame copy.");
                 _capture.UseBlit = true;
             }
             if (_sent > 120 && (stats.Captures == 0 || stats.Originals == 0))
                 throw new InvalidOperationException($"No completed camera frames ({stats}).");
-            Report(stats, Time.realtimeSinceStartup);
+            if (_debugLogging.Value) Report(stats, Time.realtimeSinceStartup);
             // The optic is a second camera composited into the first-person view.
             // Keep capturing the main camera while aiming, including the two transitions.
             _scoped = manager.OpticCameraManager?.Camera?.isActiveAndEnabled == true;
@@ -239,7 +250,8 @@ public sealed class Plugin : BasePlugin
         _capture = null;
         _pauseTime = 0;
         if (old == null) return;
-        Log.LogInfo($"Closing frame generation session. {old.Stats}, scope changes {old.ScopeChanges}.");
+        if (_debugLogging.Value)
+            Log.LogInfo($"Closing frame generation session. {old.Stats}, scope changes {old.ScopeChanges}.");
         try { old.Dispose(); }
         catch (Exception ex) { Log.LogError(ex); }
     }

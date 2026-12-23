@@ -46,7 +46,7 @@ Close the game and delete the `BepInEx/plugins/NativeFrameGen` folder. To remove
 
 #### Why hasn’t my FPS counter changed?
 
-Tarkov’s FPS counter shows only the frames the game renders. To check for generated frames, spend a few seconds moving around in a raid, then search `BepInEx/LogOutput.log` for `Native Frame Generation`.
+Tarkov’s FPS counter shows only the frames the game renders. To check for generated frames, enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager. Move around in a raid for a few seconds, then search `BepInEx/LogOutput.log` for `Native Frame Generation`. Turn **DebugLogging** back off when you’re done.
 
 - `game frames/s` is your base frame rate.
 - `submitted/s` includes both original and generated frames sent to Windows.
