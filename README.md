@@ -4,6 +4,8 @@
 
 Experimental client plugin. [Forge description](modpage.md) · [Release ZIP](artifacts/NativeFrameGen.zip)
 
+> **Tarkov’s in-game FPS counter doesn’t count generated frames.** It shows the game’s base frame rate, so the number can stay the same even when motion looks smoother. See [Checking performance](#checking-performance) to verify that frame generation is working.
+
 ## Installation
 
 Close SPT and extract the ZIP into the SPT root. Keep all six files in `BepInEx/plugins/NativeFrameGen`. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.

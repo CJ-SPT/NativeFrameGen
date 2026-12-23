@@ -6,6 +6,8 @@
 
 **Native Frame Generation** adds a **Frame Generation** dropdown to Tarkov’s **Settings → Graphics** menu. Choose **AMD FSR** or **NVIDIA DLSS** for smoother motion while you scan a treeline, track a target or swing around a corner.
 
+> **Tarkov’s in-game FPS counter doesn’t count generated frames.** With 2x enabled, the counter can still read 70 FPS while your monitor displays up to 140 frames per second.
+
 Already using DLSS upscaling? You can keep it. Upscaling and frame generation are separate choices, so you can also pair DLSS upscaling with FSR frame generation.
 
 #### Which mode should I use?
@@ -16,7 +18,7 @@ Already using DLSS upscaling? You can keep it. Upscaling and frame generation ar
 
 Start with **2x**. Higher multipliers are most useful when your monitor has enough refresh rate to display the extra frames.
 
-For example, if Tarkov holds 70 FPS on a 144 Hz monitor, you could see up to 140 frames per second. **The extra frames smooth out motion, but they don’t make aiming more responsive.** Frame generation adds GPU load and can increase input delay, so start with a frame rate that already feels comfortable.
+**The extra frames smooth out motion, but they don’t make aiming more responsive.** Frame generation adds GPU load and can increase input delay, so start with a frame rate that already feels comfortable.
 
 #### When does it run?
 
