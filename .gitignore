@@ -1,0 +1,9 @@
+artifacts/
+**/bin/
+**/obj/
+.idea/
+.vs/
+*.user
+*.exp
+*.lib
+*.obj

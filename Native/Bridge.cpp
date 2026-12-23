@@ -1,0 +1,753 @@
+#include "Bridge.h"
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <dcomp.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <utility>
+#include <atomic>
+#include <array>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include "api/include/dx12/ffx_api_dx12.h"
+#include "framegeneration/include/ffx_framegeneration.h"
+#include "Nvidia.h"
+#ifdef NFG_VERIFY_PIXELS
+#include "../Tests/PixelCheck.h"
+#endif
+
+using Microsoft::WRL::ComPtr;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+namespace {
+void check(HRESULT result, const char* operation) {
+    if (FAILED(result)) {
+        char text[384];
+        sprintf_s(text, "%s failed (0x%08lx)", operation, static_cast<unsigned long>(result));
+        throw std::runtime_error(text);
+    }
+}
+#define HR(x) check((x), #x)
+#define AMD(x) do { auto code = (x); if (code) throw std::runtime_error( \
+    std::string(#x) + " returned AMD status " + std::to_string(code)); } while (0)
+
+struct Handle {
+    HANDLE value = nullptr;
+    ~Handle() { if (value) CloseHandle(value); }
+};
+
+struct Image {
+    ComPtr<ID3D12Resource> resource;
+    ComPtr<ID3D11Texture2D> shared;
+
+    void create(ID3D12Device* device, UINT w, UINT h, DXGI_FORMAT fmt, ID3D11Device5* owner) {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+        D3D12_RESOURCE_DESC d{};
+        d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        d.Width = w; d.Height = h; d.DepthOrArraySize = d.MipLevels = 1;
+        d.SampleDesc.Count = 1; d.Format = fmt;
+        d.Flags = owner ? (D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+                        : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        HR(device->CreateCommittedResource(&heap, owner ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE,
+            &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource)));
+        if (!owner) return;
+        Handle handle;
+        HR(device->CreateSharedHandle(resource.Get(), nullptr, GENERIC_ALL, nullptr, &handle.value));
+        HR(owner->OpenSharedResource1(handle.value, IID_PPV_ARGS(&shared)));
+    }
+};
+
+constexpr auto colorFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr auto readState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+constexpr auto common = D3D12_RESOURCE_STATE_COMMON;
+constexpr auto writeState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+constexpr auto copySrc = D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+struct Batch {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+};
+
+struct Slot {
+    std::array<Image,4> images;
+    std::array<Batch,2> batches;
+    Frame frame{};
+    UINT64 ticket = 0, retire = 0;
+    bool busy = false;
+};
+struct Packet { int id = 0; Frame frame{}; };
+
+class Session {
+    std::array<ComPtr<ID3D11Texture2D>,4> sources;
+    std::array<Slot,3> slots;
+    std::array<Packet,16> pending;
+    std::mutex lock;
+    std::condition_variable wake;
+    // One source interval of burst tolerance. Neither Unity thread waits for a slot.
+    Slot *head = nullptr, *tail = nullptr;
+    bool quitting = false, captured = false, hideRequested = false;
+    UINT64 sequence = 0;
+    std::thread worker;
+    std::atomic<int> captures{}, dropped{}, generated{}, real{}, extra{}, visible{}, failed{}, requireCopy{};
+    struct Submission { UINT number{}; bool midpoint{}; };
+    std::array<Submission,32> submitted{};
+    UINT lastObserved{};
+    std::atomic<int> observed{}, midpoints{};
+    char error[512]{};
+
+    HWND window{};
+    HMONITOR lastMonitor{};
+    int refreshHz{};
+    UINT w{}, h{}, rw{}, rh{};
+    ComPtr<ID3D11DeviceContext4> unity;
+    ComPtr<ID3D11Fence> signaller;
+    ComPtr<ID3D12Fence> ready, finished;
+    Handle event, timer, interrupt;
+    UINT64 completed = 0;
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ID3D12GraphicsCommandList* commands{};
+    Image output;
+    ComPtr<ID3D12Resource> preview;
+
+    ComPtr<IDCompositionDevice> composition;
+    ComPtr<IDCompositionTarget> target;
+    ComPtr<IDCompositionVisual> visual;
+    ComPtr<IDXGISwapChain3> swap;
+    ffxCreateBackendDX12Desc backend{};
+    ffxCreateContextDescFrameGeneration desc{};
+    ffxContext context{};
+    PfnFfxDestroyContext destroy{};
+    PfnFfxConfigure configure{};
+    PfnFfxDispatch dispatch{};
+    UINT64 frameId = 0;
+    Nvidia nvidia;
+    int multiplier = 2;
+    bool useNvidia = false;
+#ifdef NFG_VERIFY_PIXELS
+    PixelCheck pixels;
+#endif
+
+    void setupPresentation(IDXGIAdapter* adapter) {
+        ComPtr<IDXGIFactory2> factory;
+        HR(adapter->GetParent(IID_PPV_ARGS(&factory)));
+        DXGI_SWAP_CHAIN_DESC1 d{};
+        d.Width = w; d.Height = h; d.Format = colorFormat;
+        d.SampleDesc.Count = 1;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.BufferCount = 3;
+        d.Scaling = DXGI_SCALING_STRETCH;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        ComPtr<IDXGISwapChain1> chain;
+        HR(factory->CreateSwapChainForComposition(queue.Get(), &d, nullptr, &chain));
+        HR(chain.As(&swap));
+        HR(DCompositionCreateDevice(nullptr, IID_PPV_ARGS(&composition)));
+        HR(composition->CreateTargetForHwnd(window, TRUE, &target));
+        HR(composition->CreateVisual(&visual));
+        HR(visual->SetContent(swap.Get()));
+        // Leave the visual detached until a complete image has been presented.
+    }
+
+    void show(bool value) {
+        if (value == bool(visible.load())) return;
+        HR(target->SetRoot(value ? visual.Get() : nullptr));
+        HR(composition->Commit());
+        visible = int(value);
+    }
+
+    void waitFor(ID3D12Fence* fence, UINT64 value) {
+        auto current = fence->GetCompletedValue();
+        if (current < value) {
+            HR(fence->SetEventOnCompletion(value, event.value));
+            if (WaitForSingleObject(event.value, 1500) != WAIT_OBJECT_0)
+                throw std::runtime_error("Frame generation GPU wait timed out");
+        }
+        if (fence->GetCompletedValue() == UINT64_MAX) HR(device->GetDeviceRemovedReason());
+    }
+
+    void transition(ID3D12Resource* res, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition = {res, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+        commands->ResourceBarrier(1, &b);
+    }
+
+    void begin(Batch& batch) {
+        commands = batch.list.Get();
+        HR(batch.allocator->Reset());
+        HR(commands->Reset(batch.allocator.Get(), nullptr));
+    }
+    void execute() {
+        HR(commands->Close());
+        ID3D12CommandList* lists[] = {commands};
+        queue->ExecuteCommandLists(1, lists);
+        HR(queue->Signal(finished.Get(), completed+1));
+        ++completed;
+    }
+
+    // Borrow only the currently bound target. Never cache Unity swap-chain
+    // buffers across frames (that would prevent ResizeBuffers).
+    ComPtr<ID3D11Texture2D> currentDisplay() {
+        ComPtr<ID3D11RenderTargetView> view;
+        unity->OMGetRenderTargets(1, &view, nullptr);
+        if (!view) return {};
+        ComPtr<ID3D11Resource> resource;
+        view->GetResource(&resource);
+        ComPtr<ID3D11Texture2D> tex;
+        if (!resource || FAILED(resource.As(&tex))) return {};
+        D3D11_TEXTURE2D_DESC d{};
+        tex->GetDesc(&d);
+        if (d.Width != w || d.Height != h || d.MipLevels != 1 ||
+            d.ArraySize != 1 || d.SampleDesc.Count != 1) return {};
+        if (d.Format != colorFormat && d.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
+            d.Format != DXGI_FORMAT_R8G8B8A8_TYPELESS) return {};
+        for (const auto& source : sources) if (tex.Get() == source.Get()) return {};
+        return tex;
+    }
+
+    // Before attaching a visual, reject a blank source. Sample three scanlines
+    // only during startup/reacquisition. A failed copy must not cover the game.
+    bool hasDetail(Slot& slot) {
+        auto color = slot.images[0].resource.Get();
+        const UINT pitch = (w * 4 + 511u) & ~511u;
+        if (!preview) {
+            D3D12_HEAP_PROPERTIES heap{};
+            heap.Type = D3D12_HEAP_TYPE_READBACK;
+            heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+            d.Width = pitch * 3;
+            d.Height = d.DepthOrArraySize = d.MipLevels = d.SampleDesc.Count = 1;
+            d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+            HR(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &d,
+                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&preview)));
+        }
+        D3D12_TEXTURE_COPY_LOCATION from{}, to{};
+        from.pResource = color;
+        from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        to.pResource = preview.Get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint.Footprint = {colorFormat,w,1,1,pitch};
+        begin(slot.batches[0]);
+        transition(color, common, copySrc);
+        for (UINT i = 0; i < 3; ++i) {
+            UINT y = h * (i+1) / 4;
+            D3D12_BOX region{0,y,0,w,y+1,1};
+            to.PlacedFootprint.Offset = i * pitch;
+            commands->CopyTextureRegion(&to,0,0,0,&from,&region);
+        }
+        transition(color, copySrc, common);
+        execute();
+        waitFor(finished.Get(), completed);
+        void* ptr{};
+        D3D12_RANGE read{0,3ull*pitch}, written{};
+        HR(preview->Map(0, &read, &ptr));
+        auto pixels = static_cast<const UINT*>(ptr);
+        bool varied = false;
+        for (UINT i = 0; i < 3 && !varied; ++i)
+            for (UINT x = 0; x < w; x += 8)
+                if ((pixels[0] ^ pixels[i*pitch/4+x]) & 0xffffff) { varied = true; break; }
+        preview->Unmap(0, &written);
+        return varied;
+    }
+
+    void interpolate(Slot& slot, bool reset, int index) {
+        auto& f = slot.frame;
+        auto& images = slot.images;
+        auto input = [&](int i) { return ffxApiGetResourceDX12(images[i].resource.Get()); };
+        begin(slot.batches[0]);
+        for (auto& img : images) if (img.resource) transition(img.resource.Get(), common, readState);
+        transition(output.resource.Get(), common, writeState);
+        if (useNvidia) {
+            if (index == 1) nvidia.prepare(f, reset);
+            nvidia.evaluate(commands, images[0].resource.Get(), images[1].resource.Get(),
+                images[2].resource.Get(), images[3].resource.Get(), output.resource.Get(), index);
+        } else {
+            interpolateFsr(f, input, reset, bool(images[3].resource));
+        }
+        for (auto& img : images) if (img.resource) transition(img.resource.Get(), readState, common);
+        transition(output.resource.Get(), writeState, common);
+        // Keep the list open for the copy to the swap chain.
+    }
+
+    void interpolateFsr(const Frame& f, auto input, bool reset, bool hasScene) {
+        ffxConfigureDescFrameGeneration cfg{};
+        cfg.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+        cfg.frameID = frameId;
+        cfg.flags = FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY;
+        cfg.frameGenerationEnabled = true;
+        cfg.generationRect = {0,0,static_cast<int>(w),static_cast<int>(h)};
+        if (hasScene) cfg.HUDLessColor = input(3);
+        AMD(configure(&context, &cfg.header));
+
+        ffxDispatchDescFrameGenerationPrepareCameraInfo cam{};
+        cam.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE_CAMERAINFO;
+        std::copy_n(f.position, 3, cam.cameraPosition);
+        std::copy_n(f.forward, 3, cam.cameraForward);
+        std::copy_n(f.right, 3, cam.cameraRight);
+        std::copy_n(f.up, 3, cam.cameraUp);
+        ffxDispatchDescFrameGenerationPrepare prep{};
+        prep.header = {FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION_PREPARE, &cam.header};
+        prep.frameID = frameId;
+        prep.commandList = commands;
+        prep.renderSize = {rw, rh};
+        prep.jitterOffset = {f.jitterX, f.jitterY};
+        prep.motionVectorScale = {f.scaleX, f.scaleY};
+        prep.frameTimeDelta = f.dtMs;
+        prep.cameraNear = f.nearZ; prep.cameraFar = f.farZ;
+        prep.cameraFovAngleVertical = f.verticalFov;
+        prep.viewSpaceToMetersFactor = 1.f;
+        prep.depth = input(1); prep.motionVectors = input(2);
+        AMD(dispatch(&context, &prep.header));
+
+        ffxDispatchDescFrameGeneration gen{};
+        gen.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;
+        gen.frameID = frameId++;
+        gen.commandList = commands;
+        gen.presentColor = input(0);
+        gen.outputs[0] = ffxApiGetResourceDX12(output.resource.Get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        gen.numGeneratedFrames = 1;
+        gen.reset = reset;
+        gen.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
+        gen.minMaxLuminance[1] = 100.f;
+        gen.generationRect = cfg.generationRect;
+        AMD(dispatch(&context, &gen.header));
+    }
+
+    void copyToBackBuffer(ID3D12Resource* image) {
+        ComPtr<ID3D12Resource> dest;
+        HR(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&dest)));
+        transition(image, common, copySrc);
+        transition(dest.Get(), common, D3D12_RESOURCE_STATE_COPY_DEST);
+        commands->CopyResource(dest.Get(), image);
+        transition(dest.Get(), D3D12_RESOURCE_STATE_COPY_DEST, common);
+        transition(image, copySrc, common);
+        execute();
+    }
+
+    // Match distinct frame IDs reported by DXGI to our own accepted presents.
+    // Sampling can miss refreshes. Never infer display from Present success.
+    void sampleDisplay() {
+        DXGI_FRAME_STATISTICS info{};
+        if (swap->GetFrameStatistics(&info) != S_OK || !info.PresentCount ||
+            info.PresentCount == lastObserved) return;
+        lastObserved = info.PresentCount;
+        auto& sample = submitted[lastObserved % submitted.size()];
+        if (sample.number != lastObserved) return;
+        ++observed;
+        if (sample.midpoint) ++midpoints;
+    }
+
+    void present(bool interpolated) {
+        sampleDisplay();
+        auto hr = swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+            ++dropped;
+            if (!interpolated) show(false);
+            return;
+        }
+        HR(hr);
+        if (hr != S_OK) { show(false); return; }
+        UINT number{};
+        if (swap->GetLastPresentCount(&number) == S_OK)
+            submitted[number % submitted.size()] = {number, interpolated};
+        if (interpolated) ++extra;
+        else { show(true); ++real; }
+    }
+
+    // Absolute deadlines keep a burst from replacing a midpoint immediately.
+    // The timer is local to this worker and never changes system timer resolution.
+    Clock::time_point nextPresent{};
+    float intervalMs{};
+    bool pace() {
+        auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(nextPresent - Clock::now()).count();
+        if (remaining <= 0) return WaitForSingleObject(interrupt.value,0) == WAIT_TIMEOUT;
+        LARGE_INTEGER due{};
+        due.QuadPart = -(remaining/100 + 1);
+        if (!SetWaitableTimer(timer.value, &due, 0, nullptr, nullptr, FALSE))
+            throw std::runtime_error("Cannot arm frame timer");
+        HANDLE waits[] = {interrupt.value, timer.value};
+        auto result = WaitForMultipleObjects(2, waits, FALSE, 100);
+        if (result == WAIT_OBJECT_0) return false;
+        if (result != WAIT_OBJECT_0+1) throw std::runtime_error("Frame timer wait failed");
+        return true;
+    }
+
+    void scheduleNext() {
+        auto spacing = std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double,std::milli>(intervalMs / multiplier));
+        // Absorb small wakeup errors, but never try to catch up with a burst of presents.
+        nextPresent = std::max(nextPresent, Clock::now() - spacing/8) + spacing;
+    }
+
+    void process(Slot& slot, UINT64& previous) {
+        HR(queue->Wait(ready.Get(), slot.ticket));
+        if (!visible && !hasDetail(slot)) {
+            ++dropped;
+            return;
+        }
+        bool cut = !previous || previous+1 != slot.ticket || slot.frame.reset || !visible;
+        previous = slot.ticket;
+        const float dt = std::clamp(slot.frame.dtMs, 2.f, 100.f);
+        if (cut) {
+            intervalMs = dt;
+            nextPresent = Clock::now();
+        } else {
+            intervalMs += (dt - intervalMs)*.2f;
+        }
+        auto original = slot.images[0].resource.Get();
+        // NGX consumes a complete sequence of 1-based evaluations per input.
+        // On a cut update its history, but present only the real frame.
+        for (int index = 1; index < multiplier; ++index) {
+            interpolate(slot, cut, index);
+#ifdef NFG_VERIFY_PIXELS
+            if (!cut) pixels.record(device.Get(), commands, output.resource.Get(), w, h);
+#endif
+            if (cut) execute();
+            else copyToBackBuffer(output.resource.Get());
+            ++generated;
+            // Protect the shared output and batch 0 allocator before reusing them.
+            waitFor(finished.Get(), completed);
+            if (cut) continue;
+#ifdef NFG_VERIFY_PIXELS
+            pixels.verify(index, multiplier, bool(slot.images[3].resource));
+#endif
+            if (!pace()) return;
+            present(true);
+            scheduleNext();
+        }
+        begin(slot.batches[1]);
+        copyToBackBuffer(original);
+        if (!pace()) return;
+        present(false);
+        scheduleNext();
+    }
+
+    Slot* pop() {
+        auto result = head;
+        head = std::exchange(tail, nullptr);
+        return result;
+    }
+
+    void run() noexcept {
+        try {
+            UINT64 previous = 0;
+            for (;;) {
+                Slot* slot = nullptr;
+                {
+                    std::unique_lock guard(lock);
+                    wake.wait_for(guard, 125ms, [&]{ return quitting || hideRequested || head; });
+                    if (quitting) break;
+                    if (std::exchange(hideRequested, false)) ResetEvent(interrupt.value);
+                    else slot = pop();
+                }
+                if (!slot) {
+                    show(false);
+                    previous = 0;
+                    continue;
+                }
+                process(*slot, previous);
+                std::lock_guard guard(lock);
+                slot->retire = completed;
+                slot->busy = false;
+            }
+        } catch (const std::exception& e) {
+            fail(e.what());
+        } catch (...) { fail("Unexpected failure in presentation worker"); }
+        target->SetRoot(nullptr);
+        composition->Commit();
+        visible = 0;
+        try { if (completed) waitFor(finished.Get(), completed); }
+        catch (const std::exception& e) { fail(e.what()); }
+    }
+
+public:
+    int id{};
+    void start(HMODULE runtime, int mode, HWND host, ID3D11Texture2D* color, ID3D11Texture2D* depth,
+               ID3D11Texture2D* motion, ID3D11Texture2D* scene) {
+        DWORD process{};
+        GetWindowThreadProcessId(host, &process);
+        if (mode < 1 || mode > MaxMultiplier) throw std::runtime_error("Invalid frame generation mode");
+        useNvidia = mode >= 2;
+        multiplier = useNvidia ? mode : 2;
+        if (!color || !depth || !motion || !runtime || process != GetCurrentProcessId())
+            throw std::runtime_error("Invalid game window or missing input texture");
+        window = host;
+        sources[0] = color; sources[1] = depth; sources[2] = motion; sources[3] = scene;
+        ComPtr<ID3D11Device> base;
+        color->GetDevice(&base);
+        ComPtr<ID3D11Device5> dev;
+        HR(base.As(&dev));
+        ComPtr<ID3D11DeviceContext> ctx;
+        base->GetImmediateContext(&ctx);
+        HR(ctx.As(&unity));
+        ComPtr<IDXGIDevice> dxgi;
+        HR(base.As(&dxgi));
+        ComPtr<IDXGIAdapter> adapter;
+        HR(dxgi->GetAdapter(&adapter));
+        HR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)));
+        D3D12_COMMAND_QUEUE_DESC q{};
+        HR(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
+        for (auto& slot : slots) for (auto& batch : slot.batches) {
+            HR(device->CreateCommandAllocator(q.Type, IID_PPV_ARGS(&batch.allocator)));
+            HR(device->CreateCommandList(0, q.Type, batch.allocator.Get(), nullptr, IID_PPV_ARGS(&batch.list)));
+            HR(batch.list->Close());
+        }
+        HR(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&ready)));
+        HR(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&finished)));
+        Handle handle;
+        HR(device->CreateSharedHandle(ready.Get(), nullptr, GENERIC_ALL, nullptr, &handle.value));
+        HR(dev->OpenSharedFence(handle.value, IID_PPV_ARGS(&signaller)));
+        event.value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!event.value) throw std::runtime_error("Cannot create GPU completion event");
+        interrupt.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        timer.value = CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+        if (!timer.value) timer.value = CreateWaitableTimerW(nullptr,FALSE,nullptr);
+        if (!timer.value || !interrupt.value) throw std::runtime_error("Cannot create frame timer");
+
+        const DXGI_FORMAT formats[] = {colorFormat, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R16G16_FLOAT, colorFormat};
+        const DXGI_FORMAT typeless[] = {DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R32_TYPELESS,
+            DXGI_FORMAT_R16G16_TYPELESS, DXGI_FORMAT_R8G8B8A8_TYPELESS};
+        for (int i = 0; i < 4; ++i) {
+            if (!sources[i]) continue;
+            D3D11_TEXTURE2D_DESC t{};
+            sources[i]->GetDesc(&t);
+            ComPtr<ID3D11Device> owner;
+            sources[i]->GetDevice(&owner);
+            if (owner.Get() != base.Get() || t.SampleDesc.Count != 1 || t.ArraySize != 1 || t.MipLevels != 1)
+                throw std::runtime_error("Invalid capture texture type");
+            if (t.Format != formats[i] && t.Format != typeless[i] &&
+                 !(formats[i] == colorFormat && t.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))
+                throw std::runtime_error("Unsupported capture format " + std::to_string(t.Format));
+            if (i == 0) { w = t.Width; h = t.Height; }
+            if (i == 1) { rw = t.Width; rh = t.Height; }
+            if ((i == 2 && (t.Width != rw || t.Height != rh)) ||
+                (i == 3 && (t.Width != w || t.Height != h)) || t.Width < 128 || t.Height < 128 ||
+                t.Width > 8192 || t.Height > 8192) throw std::runtime_error("Invalid capture dimensions");
+            for (auto& slot : slots) slot.images[i].create(device.Get(), t.Width, t.Height, formats[i], dev.Get());
+        }
+        output.create(device.Get(), w, h, colorFormat, nullptr);
+        setupPresentation(adapter.Get());
+
+        if (useNvidia) {
+            if (nvidia.initialize(runtime, device.Get()) < multiplier)
+                throw std::runtime_error("Selected NVIDIA mode is unavailable on the game's GPU");
+            begin(slots[0].batches[0]);
+            nvidia.create(commands, w, h, rw, rh, multiplier);
+            execute();
+            waitFor(finished.Get(), completed);
+        } else {
+            initializeFsr(runtime);
+        }
+        worker = std::thread([this]{ run(); });
+    }
+
+    void initializeFsr(HMODULE amd) {
+        auto create = reinterpret_cast<PfnFfxCreateContext>(GetProcAddress(amd, "ffxCreateContext"));
+        configure = reinterpret_cast<PfnFfxConfigure>(GetProcAddress(amd, "ffxConfigure"));
+        dispatch = reinterpret_cast<PfnFfxDispatch>(GetProcAddress(amd, "ffxDispatch"));
+        destroy = reinterpret_cast<PfnFfxDestroyContext>(GetProcAddress(amd, "ffxDestroyContext"));
+        if (!create || !configure || !dispatch || !destroy) throw std::runtime_error("Missing FidelityFX entry point");
+        backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+        backend.device = device.Get();
+        desc.header = {FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION, &backend.header};
+        desc.displaySize = {w, h};
+        desc.maxRenderSize = {rw, rh};
+        desc.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
+        desc.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
+        AMD(create(&context, &desc.header, nullptr));
+    }
+
+    void fail(const char* why) {
+        std::lock_guard guard(lock);
+        strncpy_s(error, why, _TRUNCATE);
+        failed = 1;
+        quitting = true;
+        SetEvent(interrupt.value);
+        wake.notify_one();
+    }
+    void readError(char* text, int capacity) {
+        std::lock_guard guard(lock);
+        strncpy_s(text, capacity, error, _TRUNCATE);
+    }
+    Stats stats() const { return {captures, dropped, generated, real, extra, visible, failed, requireCopy}; }
+    DisplayStats display() {
+        auto current = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if (current != lastMonitor) {
+            lastMonitor = current;
+            refreshHz = 0;
+            MONITORINFOEXW monitor{};
+            monitor.cbSize = sizeof(monitor);
+            DEVMODEW mode{};
+            mode.dmSize = sizeof(mode);
+            if (GetMonitorInfoW(current, &monitor) &&
+                EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+                refreshHz = static_cast<int>(mode.dmDisplayFrequency);
+        }
+        return {refreshHz, observed, midpoints};
+    }
+
+    // Called by Unity's main thread. No Unity GPU commands run here.
+    void stage(int token, const Frame& frame) {
+        std::lock_guard guard(lock);
+        pending[token % pending.size()] = {token, frame};
+    }
+
+    void pause() {
+        std::lock_guard guard(lock);
+        for (auto& p : pending) p.id = 0;
+        captured = false;
+        while (head) { pop()->busy = false; ++dropped; }
+        hideRequested = true;
+        SetEvent(interrupt.value);
+        wake.notify_one();
+    }
+
+    // Only Unity's render thread touches its immediate context. A negative event
+    // marks the main camera capture. Positive events follow the final UI capture.
+    void render(int token) {
+        std::lock_guard guard(lock);
+        if (quitting) return;
+        if (token == -id) { captured = true; return; }
+        if (token <= 0) return;
+        auto& packet = pending[token % pending.size()];
+        if (packet.id != token) return;
+        packet.id = 0;
+        if (!std::exchange(captured, false)) { ++dropped; ++sequence; return; }
+        // The fallback texture is valid only when this frame's command buffer
+        // has explicitly copied into it. Old queued tokens cannot opt into it.
+        ComPtr<ID3D11Texture2D> finalImage = packet.frame.copied ? sources[0] : currentDisplay();
+        if (!finalImage) { requireCopy = 1; ++dropped; ++sequence; return; }
+        const auto done = finished->GetCompletedValue();
+        if (done == UINT64_MAX) HR(device->GetDeviceRemovedReason());
+        Slot* available = nullptr;
+        for (auto& s : slots)
+            if (!s.busy && s.retire <= done) { available = &s; break; }
+        if (tail || (!available && head)) {
+            // Overload: only replace an unsubmitted capture. D3D11 writes to
+            // this slot are ordered on Unity's single immediate context.
+            available = pop();
+            ++dropped;
+        }
+        if (!available) { ++dropped; ++sequence; return; }
+        auto& slot = *available;
+        unity->CopyResource(slot.images[0].shared.Get(), finalImage.Get());
+        for (int i = 1; i < 4; ++i) if (sources[i])
+            unity->CopyResource(slot.images[i].shared.Get(), sources[i].Get());
+        slot.frame = packet.frame;
+        slot.ticket = ++sequence;
+        HR(unity->Signal(signaller.Get(), slot.ticket));
+        unity->Flush();
+        (head ? tail : head) = &slot;
+        slot.busy = true;
+        ++captures;
+        wake.notify_one();
+    }
+
+    ~Session() {
+        {
+            std::lock_guard guard(lock);
+            quitting = true;
+            if (interrupt.value) SetEvent(interrupt.value);
+            wake.notify_one();
+        }
+        if (worker.joinable()) worker.join();
+        if (context) destroy(&context, nullptr);
+    }
+};
+
+// Unity can still deliver old events after a camera change. Tokens are unique
+// across sessions and native code never dereferences queued managed pointers.
+std::mutex gate;
+std::unique_ptr<Session> live;
+char startError[512]{};
+int token{};
+int nextToken() { return token = token == INT_MAX ? 1 : token + 1; }
+}
+
+// Query once when constructing the settings list. Recheck on Unity's actual
+// adapter when starting a session, including on hybrid GPU systems.
+NFG int NfgNvidiaMax(HMODULE runtime, unsigned deviceId) {
+    std::lock_guard guard(gate);
+    if (live || !runtime) return 0;
+    try {
+        ComPtr<IDXGIFactory1> factory;
+        HR(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+        for (UINT i = 0;; ++i) {
+            ComPtr<IDXGIAdapter1> adapter;
+            auto hr = factory->EnumAdapters1(i, &adapter);
+            if (hr == DXGI_ERROR_NOT_FOUND) break;
+            HR(hr);
+            DXGI_ADAPTER_DESC1 desc{};
+            HR(adapter->GetDesc1(&desc));
+            if (desc.VendorId != 0x10de || desc.DeviceId != deviceId) continue;
+            ComPtr<ID3D12Device> gpu;
+            HR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&gpu)));
+            Nvidia probe;
+            return probe.initialize(runtime, gpu.Get());
+        }
+        return 0;
+    } catch (const std::exception& e) { strncpy_s(startError, e.what(), _TRUNCATE); }
+    catch (...) { strcpy_s(startError, "NVIDIA capability query failed"); }
+    return -1;
+}
+
+NFG int NfgStartV3(HMODULE runtime, int mode, HWND window, ID3D11Texture2D* color, ID3D11Texture2D* depth,
+                 ID3D11Texture2D* motion, ID3D11Texture2D* scene) {
+    std::lock_guard guard(gate);
+    if (live) return 0;
+    try {
+        auto s = std::make_unique<Session>();
+        s->id = nextToken();
+        s->start(runtime, mode, window, color, depth, motion, scene);
+        live = std::move(s);
+        return live->id;
+    } catch (const std::exception& e) { strncpy_s(startError, e.what(), _TRUNCATE); }
+    catch (...) { strcpy_s(startError, "Unexpected graphics initialization failure"); }
+    return 0;
+}
+NFG int NfgFrame(int session, const Frame* frame) {
+    std::lock_guard guard(gate);
+    if (!live || live->id != session || !frame) return 0;
+    int id = nextToken();
+    live->stage(id, *frame);
+    return id;
+}
+NFG void NfgPause(int session) {
+    std::lock_guard guard(gate);
+    if (live && live->id == session) live->pause();
+}
+NFG void __stdcall NfgRender(int eventId) {
+    std::lock_guard guard(gate);
+    if (!live) return;
+    try { live->render(eventId); }
+    catch (const std::exception& e) { live->fail(e.what()); }
+    catch (...) { live->fail("Render callback failed"); }
+}
+NFG void NfgStop() {
+    std::unique_ptr<Session> stop;
+    { std::lock_guard guard(gate); stop.swap(live); }
+}
+NFG Stats NfgStats() {
+    std::lock_guard guard(gate);
+    return live ? live->stats() : Stats{};
+}
+NFG DisplayStats NfgDisplay() {
+    std::lock_guard guard(gate);
+    return live ? live->display() : DisplayStats{};
+}
+NFG void NfgError(char* text, int capacity) {
+    if (!text || capacity < 1) return;
+    std::lock_guard guard(gate);
+    if (live) live->readError(text, capacity);
+    else strncpy_s(text, capacity, startError, _TRUNCATE);
+}
