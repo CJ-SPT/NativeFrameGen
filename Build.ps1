@@ -23,7 +23,7 @@ try {
     if ($Test) {
         & .\Tests\VerifyInterop.ps1 -GameRoot $game -Client .\Client\bin\Release\net10.0\NativeFrameGen.dll
         & .\Tests\VerifySettings.ps1 -GameRoot $game -Client .\Client\bin\Release\net10.0\NativeFrameGen.dll
-        & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /DNFG_CLIENT Tests\Presenter.cpp /Foartifacts\Presenter.obj /link d3d11.lib user32.lib artifacts\NativeFrameGen.Bridge.lib /out:artifacts\Presenter.exe
+        & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /DNFG_CLIENT /Iartifacts\sdk Tests\Presenter.cpp /Foartifacts\Presenter.obj /link d3d11.lib user32.lib artifacts\NativeFrameGen.Bridge.lib /out:artifacts\Presenter.exe
         if ($LASTEXITCODE) { throw 'Presenter test build failed.' }
         Build-FrameBridge 'artifacts\pixels' -VerifyPixels
         Copy-Item -LiteralPath .\artifacts\Presenter.exe -Destination .\artifacts\pixels -Force
@@ -31,7 +31,7 @@ try {
             Push-Location -LiteralPath $dir
             try {
                 & .\Presenter.exe @options | Tee-Object -FilePath $log |
-                    Select-String 'GPU:|Testing (FSR|DLSS)|PACING:|DXGI:|SKIP:|FAIL|PASS: D3D11'
+                    Select-String 'GPU:|Testing (FSR|DLSS)|^(DLAA|DLSS Quality) |PACING:|DXGI:|SKIP:|FAIL|PASS: D3D11'
                 if ($LASTEXITCODE) { throw "Presentation test failed. See $dir\$log" }
             } finally { Pop-Location }
         }
@@ -44,6 +44,9 @@ try {
         Invoke-FrameTest 'artifacts' 'pacing.txt' @('--pace')
         Invoke-FrameTest 'artifacts\pixels' 'fsr.txt' @()
         Invoke-FrameTest 'artifacts\pixels' 'nvidia.txt' @('--nvidia')
+        $plugins = Join-Path $game 'EscapeFromTarkov_Data\Plugins\x86_64'
+        Invoke-FrameTest 'artifacts\pixels' 'dlaa-fsr.txt' @('--dlaa',$plugins)
+        Invoke-FrameTest 'artifacts\pixels' 'dlaa-nvidia.txt' @('--dlaa',$plugins,'--nvidia')
         Invoke-FrameTest 'artifacts' 'nvidia-pacing.txt' @('--pace','--nvidia')
     }
 

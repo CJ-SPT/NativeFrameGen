@@ -10,6 +10,7 @@
 #include <cstring>
 using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
+#include "Dlaa.h"
 
 static int fail(const char* condition, int line) {
     char message[512]{};
@@ -73,12 +74,14 @@ static int pacing(int id, Frame frame, ID3D11DeviceContext* ctx, ID3D11Texture2D
     return 0;
 }
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
-    const bool stress=argc>1 && (std::strcmp(argv[1],"--display")==0 || std::strcmp(argv[1],"--pace")==0);
-    const bool nvidia=argc>1 && std::strcmp(argv[argc-1],"--nvidia")==0;
-    const bool visible=stress && std::strcmp(argv[1],"--display")==0;
-    const UINT w=stress?1920:2560, h=stress?1080:1440, rw=stress?1129:1505, rh=stress?635:847;
+    const bool stress=argc>1 && (std::wcscmp(argv[1],L"--display")==0 || std::wcscmp(argv[1],L"--pace")==0);
+    const bool nvidia=argc>1 && std::wcscmp(argv[argc-1],L"--nvidia")==0;
+    const bool visible=stress && std::wcscmp(argv[1],L"--display")==0;
+    const bool dlaa=argc>2 && std::wcscmp(argv[1],L"--dlaa")==0;
+    const UINT w=stress?1920:2560, h=stress?1080:1440;
+    const UINT rw=dlaa?w:stress?1129:1505, rh=dlaa?h:stress?635:847;
     for (DWORD i=0;; ++i) {
         DISPLAY_DEVICEW d{sizeof(d)};
         if (!EnumDisplayDevicesW(nullptr,i,&d,0)) break;
@@ -134,6 +137,13 @@ int main(int argc, char** argv) {
     ComPtr<IDXGIAdapter> adapter;
     DXGI_ADAPTER_DESC gpu{};
     TEST(SUCCEEDED(dev.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&gpu)));
+    DlaaTest aa;
+    if (dlaa) {
+        if (gpu.VendorId != 0x10de) { puts("SKIP: DLAA needs NVIDIA graphics."); return 0; }
+        int result = aa.start(dev.Get(),argv[2],w,h);
+        if (result > 0) { puts("SKIP: DLAA requires compatible driver and GPU."); return 0; }
+        TEST(!result);
+    }
     int limit = 1;
     if (nvidia) {
         limit = NfgNvidiaMax(runtime, gpu.DeviceId);
@@ -207,12 +217,20 @@ int main(int argc, char** argv) {
                 vectors[y*rw+x]=hit ? DirectX::PackedVector::XMConvertFloatToHalf((i<6?float(stride):-float(stride))/w) : 0;
             }
             ctx->UpdateSubresource(scene.Get(),0,nullptr,rgba.data(),w*4,0);
-            if (!pass) for(int y=20;y<44;++y) for(int x=24;x<120;++x) rgba[y*w+x]=0xff00ffff;
-            // The first pass must read the bound back buffer, never the standby texture.
-            ctx->UpdateSubresource(pass ? color.Get() : back.Get(),0,nullptr,rgba.data(),w*4,0);
             ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),rw*4,0);
             ctx->UpdateSubresource(motion.Get(),0,nullptr,vectors.data(),rw*4,0);
             frame.reset = i==0 || i==6;
+            if (dlaa) {
+                TEST(aa.render(ctx.Get(),scene.Get(),depth.Get(),motion.Get(),w,h,frame.reset));
+                ctx->OMSetRenderTargets(pass?0:1,pass?nullptr:view.GetAddressOf(),nullptr);
+            }
+            // Use the resolved color as the input to both frame generation backends.
+            ctx->CopyResource(pass ? color.Get() : back.Get(),scene.Get());
+            if (!pass) {
+                const D3D11_BOX hud{24,20,0,120,44,1};
+                std::fill_n(rgba.begin(),96*24,0xff00ffff);
+                ctx->UpdateSubresource(back.Get(),0,&hud,rgba.data(),96*4,0);
+            }
             NfgRender(-id);
             stale=NfgFrame(id,&frame);
             NfgRender(stale);

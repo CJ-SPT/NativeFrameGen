@@ -29,6 +29,7 @@ public sealed class Plugin : BasePlugin
     private ModeSetting _mode = null!;
     private GenerationMode _current;
     private GraphicsMenu? _menu;
+    private Dlaa? _dlaa;
     private Bridge? _bridge;
     private Capture? _capture;
     private JitterMath? _jitter;
@@ -74,8 +75,14 @@ public sealed class Plugin : BasePlugin
         string boot = Path.Combine(Application.dataPath, "boot.config");
         _sdr = File.Exists(boot) && Array.Exists(File.ReadAllLines(boot),
             line => line.Trim().Equals("hdr-display-enabled=0", StringComparison.OrdinalIgnoreCase));
-        _menu = new GraphicsMenu(_mode, choices, Log, _sdr, _debugLogging);
-        _menu.Install(new Harmony(Id));
+        var dlaa = Availability.BindDlaa(Config);
+        bool offerDlaa = SystemInfo.graphicsDeviceVendorID == 0x10de &&
+                         SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
+        var harmony = new Harmony(Id);
+        if (offerDlaa) _dlaa = new Dlaa(dlaa, _debugLogging, Log);
+        _menu = new GraphicsMenu(_mode, choices, Log, _sdr, _debugLogging, dlaa, _dlaa);
+        _menu.Install(harmony);
+        _dlaa?.Install(harmony);
         var driver = AddComponent<FrameDriver>();
         driver.Owner = this;
         driver.StartCoroutine(driver.CaptureLoop().WrapToIl2Cpp());
@@ -89,7 +96,11 @@ public sealed class Plugin : BasePlugin
         Log.LogInfo(state);
     }
 
-    internal void Update() => _menu?.Update();
+    internal void Update()
+    {
+        _menu?.Update();
+        _dlaa?.Update(_menu?.ObservingDlaa == true);
+    }
 
     internal void Prepare()
     {
@@ -176,7 +187,10 @@ public sealed class Plugin : BasePlugin
                 _sent = 0;
                 _report = 0;
                 if (_debugLogging.Value)
-                    Log.LogInfo($"Initialized {_current}, {size.x}x{size.y} to {w}x{h}, {(dlss != null ? "DLSS" : "FSR 3")}, separate HUD {_hud.Value}.");
+                {
+                    string source = dlss == null ? "FSR 3" : dlss._profile._quality == Dlaa.Native ? "DLAA" : "DLSS";
+                    Log.LogInfo($"Initialized {_current}, {size.x}x{size.y} to {w}x{h}, {source}, separate HUD {_hud.Value}.");
+                }
             }
             var stats = _capture.Stats;
             if (stats.Failed != 0) throw new InvalidOperationException(_bridge!.Error());
@@ -261,6 +275,8 @@ public sealed class Plugin : BasePlugin
         Stop();
         _menu?.Dispose();
         _menu = null;
+        _dlaa?.Dispose();
+        _dlaa = null;
     }
 }
 

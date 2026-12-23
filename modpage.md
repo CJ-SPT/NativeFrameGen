@@ -8,7 +8,7 @@
 
 > **Tarkov’s in-game FPS counter doesn’t count generated frames.** With 2x enabled, the counter can still read 70 FPS while your monitor displays up to 140 frames per second.
 
-Already using DLSS upscaling? You can keep it. Upscaling and frame generation are separate choices, so you can also pair DLSS upscaling with FSR frame generation.
+Already using DLSS upscaling? You can keep it. You can also use **NVIDIA DLAA** for anti-aliasing at your native resolution, with frame generation off or with either frame generation option.
 
 #### Which mode should I use?
 
@@ -40,6 +40,12 @@ You’ll need **SPT 5.0.0** on 64-bit Windows and a GPU that supports **DirectX 
 
 Frame generation is **off by default**. To compare it in a raid, pan slowly past a fence, then select **Off**, save and repeat the same movement.
 
+#### Enable NVIDIA DLAA
+
+If Tarkov supports DLSS on your NVIDIA GPU, open **Settings → Graphics**, set **NVIDIA DLSS** to **Quality**, check **NVIDIA DLAA** below **Frame Generation**, then click **Save**. DLAA is off by default.
+
+DLAA renders the full image at your selected resolution. It can help with shimmering on fences and foliage, but the extra GPU work can lower your base FPS. The DLSS dropdown will still say **Quality**. Uncheck **NVIDIA DLAA** and save to return to regular DLSS Quality. Other DLSS modes and FSR keep their normal behavior.
+
 #### Uninstall
 
 Close the game and delete the `BepInEx/plugins/NativeFrameGen` folder. To remove your saved preferences too, delete `BepInEx/config/com.cj.nativeframegen.cfg`.
@@ -59,6 +65,12 @@ Your monitor’s refresh rate limits how many frames you can see. The mod leaves
 #### Why is the dropdown greyed out?
 
 Hover over the setting to see what’s missing. Check that you’re using **Borderless** or **Windowed**, **SDR**, and either **FSR 3.0** or **DLSS** upscaling. Exclusive fullscreen and HDR are unsupported.
+
+#### How do I know DLAA is running?
+
+After saving, return to first person in a raid for a few seconds. Reopen **Settings → Graphics** and hover over **NVIDIA DLAA**. At 1440p, **NVIDIA DLAA (2560×1440)** means the input and output resolutions match. **DLSS 1707×960** means you’re still upscaling. **Waiting** means the mod hasn’t confirmed the first-person render size yet.
+
+You can also enable **Advanced → DebugLogging** in the mod’s BepInEx settings and look for `NVIDIA DLAA active` in `BepInEx/LogOutput.log`. If DLAA is unavailable, check that you're using DirectX 11 and that Tarkov lets you select **NVIDIA DLSS → Quality**.
 
 #### Why do I only see Off and AMD FSR?
 

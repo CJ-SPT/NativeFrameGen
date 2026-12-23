@@ -46,3 +46,43 @@ $value.SetValue($mode,$choices[6])
 $noNvidia = $method.Invoke($null,@(0))
 if ([int]$value.GetValue((Read-GenerationSelection $noNvidia)) -ne 0) { throw 'Unavailable selection should be off.' }
 Write-Output 'PASS: frame layout, supported mode lists, config persistence, migration and unavailable GPU fallback.'
+
+# Saving a DLAA-only edit must work even without NVIDIA frame generation.
+Set-Content -LiteralPath $cfg -Value '[Graphics]'
+$file = [BepInEx.Configuration.ConfigFile]::new([IO.Path]::GetFullPath($cfg),$false)
+$mode = $ctor.Invoke(@($file,$noNvidia))
+$bind = $plugin.GetType('NativeFrameGen.Availability').GetMethod('BindDlaa',$static)
+$dlaa = $bind.Invoke($null,(,$file))
+if ($dlaa.Value) { throw 'DLAA must be opt-in.' }
+$edits = $plugin.GetType('NativeFrameGen.GraphicsEdits',$true)
+$edit = $edits.GetConstructors()[0]
+$commit = $edits.GetMethod('Commit',$instance)
+$dirty = $edits.GetProperty('HasChanges',$instance)
+$empty = $edit.Invoke(@($null,$null))
+$on = $edit.Invoke(@($null,$true))
+if ($dirty.GetValue($empty) -or !$dirty.GetValue($on) -or $dlaa.Value) { throw 'Incorrect unsaved DLAA state.' }
+$pending = $commit.Invoke($on,@($mode,$dlaa,$on))
+if ($dirty.GetValue($pending) -or !$dlaa.Value -or [int]$value.GetValue($mode) -ne 0) {
+    throw 'DLAA failed to save independently of frame generation.'
+}
+$reload = [BepInEx.Configuration.ConfigFile]::new([IO.Path]::GetFullPath($cfg),$false)
+if (!$bind.Invoke($null,(,$reload)).Value) { throw 'Lost DLAA setting on reload.' }
+$both = $edit.Invoke(@($noNvidia[1],$false))
+$pending = $commit.Invoke($both,@($mode,$dlaa,$both))
+if ($dirty.GetValue($pending) -or $dlaa.Value -or [int]$value.GetValue($mode) -ne 1) {
+    throw 'Failed to save both graphics settings together.'
+}
+Write-Output 'PASS: DLAA default, draft, save, reload, independent and combined frame generation settings.'
+
+$measure = $plugin.GetType('NativeFrameGen.DlaaStatus',$true).GetMethod('Measure',$static)
+function Test-DlaaReadout($expected, [object[]]$inputs) {
+    $reading = $measure.Invoke($null,$inputs)
+    if ($reading.State.ToString() -ne $expected) { throw "Expected $expected, got $reading" }
+}
+Test-DlaaReadout 'Waiting' @($true,$false,2560,1440,2560,1440,2560,1440)
+Test-DlaaReadout 'Upscaling' @($false,$true,1707,960,1707,960,2560,1440)
+Test-DlaaReadout 'Upscaling' @($false,$true,2560,1440,2560,1440,2560,1440)
+Test-DlaaReadout 'Failed' @($true,$true,1707,960,1707,960,2560,1440)
+Test-DlaaReadout 'Failed' @($true,$true,2560,1440,1707,960,2560,1440)
+Test-DlaaReadout 'Active' @($true,$true,2560,1440,2560,1440,2560,1440)
+Write-Output 'PASS: DLAA readout requires an evaluated native profile and matching camera, DLSS and output dimensions.'
