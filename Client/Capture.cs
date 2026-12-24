@@ -166,7 +166,7 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         try { Pause(); }
         finally
         {
-            if (_session != 0) bridge.Stop();
+            if (_session != 0) bridge.EndCapture();
             _session = 0;
             _inputs?.Release();
             _sceneCopy?.Release();

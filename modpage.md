@@ -2,7 +2,7 @@
 
 ### About
 
-**Version 1.1.0** · SPT 4.1.x · Client only · Experimental
+**Version 1.1.1** · SPT 4.1.x · Client only · Experimental
 
 This experimental port targets SPT 4.1.7 on EFT build 40743. Use the 4.1.x ZIP for this version. The in-game controls and raid rendering still need live testing.
 
@@ -64,9 +64,9 @@ Close the game and delete the `BepInEx/plugins/NativeFrameGen` folder. To remove
 
 #### Why hasn’t my FPS counter changed?
 
-Tarkov’s FPS counter shows only the frames the game renders. Move around in a raid for a few seconds, open **Settings → Graphics** and hover over **Frame Generation**. The tooltip shows the last sample of original, generated and dropped frames, or what’s preventing capture.
+Tarkov’s FPS counter shows only the frames the game renders. An overlay can also miss generated frames if it monitors only Tarkov’s original swap chain. Move around in a raid for a few seconds, open **Settings → Graphics** and hover over **Frame Generation**. The tooltip shows the last sample of original, generated and dropped frames, or what’s preventing capture.
 
-For more detail, enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager. Move around in a raid for a few seconds, then search `BepInEx/LogOutput.log` for `Native Frame Generation`. Turn **DebugLogging** back off when you’re done.
+If the tooltip is missing or you need more detail, enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager. Move around in a raid for a few seconds, then search `BepInEx/LogOutput.log` for `Native Frame Generation`. Turn **DebugLogging** back off when you’re done.
 
 - `game frames/s` is your base frame rate.
 - `submitted/s` includes both original and generated frames sent to Windows.
@@ -102,7 +102,9 @@ Magnified optics share motion and depth data with the main camera. You may see a
 
 #### What if I crash on spawn with RTSS or MSI Afterburner?
 
-Try the native Direct3D 12 overlay renderer in **RivaTuner Statistics Server (RTSS)**. Close Tarkov and exit RTSS. In the RTSS installation folder, back up `Profiles\EscapeFromTarkov.exe.cfg` if it exists. Create it if needed. Set the following option in the existing section, or add both lines if the section is missing.
+Version 1.1.1 automatically uses Direct3D 11 for the final display step in FSR and DLSS when it detects RTSS at capture startup. This leaves your RTSS profile alone. XeSS still presents through its own Direct3D 12 proxy.
+
+If crashes continue, try the native Direct3D 12 overlay renderer in **RivaTuner Statistics Server (RTSS)**. Close Tarkov and exit RTSS. In the RTSS installation folder, back up `Profiles\EscapeFromTarkov.exe.cfg` if it exists. Create it if needed. Set the following option in the existing section, or add both lines if the section is missing.
 
 ```ini
 [RendererDirect3D12]

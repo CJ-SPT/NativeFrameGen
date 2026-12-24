@@ -1,8 +1,8 @@
 # Native Frame Generation for SPT 4.1.x
 
-**1.1.0 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
+**1.1.1 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
 
-Experimental client port. [Forge description](modpage.md) · [Port notes](PATCHNOTES-1.1.0.md)
+Experimental client port. [Forge description](modpage.md) · [Changes in 1.1.1](PATCHNOTES-1.1.1.md) · [Port notes](PATCHNOTES-1.1.0.md)
 
 Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `master`. Use the ZIP built for your install. The port has standalone rendering and Mono tests. The in-game controls, camera capture and visual quality still need a live raid check.
 
@@ -36,7 +36,7 @@ Only local first-person raids are captured, including magnified scopes. Opening 
 
 ## Dynamic Multi Frame Generation
 
-Select **NVIDIA DLSS (Dynamic)** in **Frame Generation** and save. The mod reads the refresh rate of the monitor showing the game and checks for changes once a second. On a 180 Hz monitor, a steady 60 base FPS calls for 3x. At 75 FPS, the mod mixes 2x and 3x to aim for 180 FPS. At or above the target, it passes through original frames. The game’s FPS cap stays unchanged.
+Select **NVIDIA DLSS (Dynamic)** in **Frame Generation** and save. The mod reads the refresh rate of the monitor showing the game and checks for changes once a second. On a 180 Hz monitor, a steady 60 base FPS calls for 3x. At 75 FPS, the mod mixes 2x and 3x to aim for 180 FPS. Both groups span the same 13.33 ms source interval. The time between individual submissions varies with the number of intermediate frames. At or above the target, it passes through original frames. The game’s FPS cap stays unchanged.
 
 To set a different target, change **Native Frame Generation → Graphics → DynamicTargetFPS** in BepInEx Configuration Manager. Use **0** for automatic detection, with 60 FPS as a fallback if Windows cannot report the refresh rate. A positive value sets an explicit target in FPS. Changes apply during play and affect only Dynamic mode. GPU load, the supported multiplier and the display can limit the result.
 
@@ -60,13 +60,15 @@ On a Radeon GPU, enable **AMD FSR 3.0** for upscaling, select **Intel XeSS (2x)*
 
 Enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager to log capture state changes, frame statistics and session summaries. This is off by default. Startup messages, warnings and errors remain visible.
 
-Search `BepInEx/LogOutput.log` for `Native Frame Generation`. The in-game FPS counter tracks original frames. `submitted/s` includes generated frames. Windows may skip submissions, and DXGI display samples can be incomplete. The plugin leaves monitor settings and frame limits alone.
+Search `BepInEx/LogOutput.log` for `Native Frame Generation`. The in-game FPS counter tracks original frames. An overlay that monitors only the game’s swap chain can also miss the separate frame generation output. Compare `game frames/s` with `submitted/s`, which includes generated frames. Windows may skip submissions, and DXGI display samples can be incomplete. The plugin leaves monitor settings and frame limits alone.
 
 In Dynamic mode, look for `Dynamic target` and the latest multiplier. The multiplier can change between consecutive inputs. Use `submitted/s` to check the average over the sample period.
 
 Start at 2x. At 90 game FPS a 180 Hz display already has room for only one extra frame per input. Additional generation costs GPU time and can increase input delay. The tests below measure synthetic output and submissions. In-raid smoothness, latency, optics, HUD quality and the live dropdown still need game testing.
 
 ## RTSS and raid startup
+
+When `RTSSHooks64.dll` is present at session startup, FSR and DLSS use a D3D11 device for the final copy and presentation. Interpolation still runs on D3D12. This avoids the D3D11-on-12 overlay path seen in a raid crash with RTSS 7.3.5. The plugin changes no RTSS settings. XeSS uses its own D3D12 swap chain and remains susceptible to this issue.
 
 If the game crashes just after spawning with **RivaTuner Statistics Server** active, try the [optional RTSS profile](Compatibility/RTSS/README.txt). It keeps RTSS running and selects its native D3D12 overlay renderer for `EscapeFromTarkov.exe`. This change is separate from the mod installation.
 
@@ -106,12 +108,14 @@ This command builds both DLLs and packages `artifacts/NativeFrameGen-SPT-4.1.x.z
 - [GraphicsMenu.cs](Client/GraphicsMenu.cs) integrates both graphics controls, tooltips and Save/Discard behavior. [Plugin.cs](Client/Plugin.cs) selects the local raid camera and controls the capture lifetime.
 - [Dlaa.cs](Client/Dlaa.cs) selects NVIDIA quality value 5 on the FPS camera. In build 40743, `SSAAPropagator` bypasses DLSS at ratios within 0.001 of 1. The plugin requests 0.998 to select the upscaling code path, then restores a full viewport in `SSAAImpl.ApplySwitch` before the next frame. The readout checks the camera and both textures passed to `TryRenderDLSS`. Switching off recomputes the normal Quality ratio. The game's saved mode and preset stay intact.
 - [Capture.cs](Client/Capture.cs) uses pass zero of `SSAAPropagator.CopyDLSSResources` to collect motion and reversed depth. The shader writes three targets. The plugin discards the first, then captures display color and optional pre-HUD color separately. It supplies unjittered GPU projection and view matrices to the NVIDIA and Intel backends. [FrameFeedback.cs](Client/FrameFeedback.cs) records submissions for the Graphics tooltip.
-- [Bridge.cpp](Native/Bridge.cpp) transfers D3D11 textures through GPU-shared resources to the D3D12 device on the same adapter. AMD and NVIDIA use DirectComposition. Camera cuts, input gaps, scope transitions and resume reset history. The bridge retains the game's original swap chain.
+- [Bridge.cpp](Native/Bridge.cpp) transfers D3D11 textures through GPU-shared resources to the D3D12 device on the same adapter. AMD and NVIDIA use DirectComposition. Camera cuts, input gaps, scope transitions and resume reset history. The bridge retains the game's original swap chain. Ending a capture releases textures, swap chains, frame history and the current interpolation feature. The next capture can reuse the graphics queue and NGX initialization on the same device. Selecting **Off**, a capture failure or plugin shutdown releases the cached resources.
 - [Intel.h](Native/Intel.h) connects XeLL to the Intel proxy swap chain on a non-interactive child window. XeSS-FG handles interpolation and pacing. Debug counts come from the SDK's last present status. They count queued frames and cannot confirm physical display. The Intel tests cover DLAA, pacing, both HUD paths, child visibility, history resets and teardown. The Intel proxy owns its output images, so these tests check submission counts without pixel readback.
 - [Nvidia.h](Native/Nvidia.h) uses the direct NGX D3D12 API. It updates the previous camera once per consumed input, converts UV motion into signed render-pixel units, and evaluates each intermediate with a one-based index. The experimental normalized-scale implementation missed target positions. Both fractional and integral position tests passed after conversion to pixels.
 - [Dynamic.h](Native/Dynamic.h) uses Unity’s unscaled frame interval, carries fractional counts across consecutive pairs and bounds each count by the GPU limit. At fractional rates between 1x and 2x, the bridge keeps NGX history current even on pairs that submit only the original. It skips evaluations during sustained bypass and resets history on re-entry. Tests cover changing multipliers, DLAA with Dynamic and frame pacing.
-- [Presenter.cpp](Tests/Presenter.cpp) tests the bound back buffer and explicit copy paths, blank inputs, resets, pause, stale callbacks, resume and teardown. A separate test build with [PixelCheck.h](Tests/PixelCheck.h) reads a scanline of each generated image. It checks a 129-pixel target within 1.5 pixels of its expected center and 6 pixels of its width. This readback is excluded from the packaged bridge.
+- [Presenter.cpp](Tests/Presenter.cpp) tests the bound back buffer and explicit copy paths, blank inputs, resets, pause, stale callbacks, resume and teardown. A separate test build with [PixelCheck.h](Tests/PixelCheck.h) reads a scanline of each generated image. It checks a 129-pixel target within 1.5 pixels of its expected center and 6 pixels of its width. The D3D11 compatibility test checks that the back buffer matches the shared image, then exercises concurrent presentation from the host and worker. These readbacks are excluded from the packaged bridge.
 - [Dlaa.h](Tests/Dlaa.h) hosts the installed `DLSSImporter.dll` on the test D3D11 device and feeds its native-resolution output into the same pixel checks. This exercises the native graphics path. The in-game menu, camera transitions and visual quality still need a live raid check.
+
+To check memory across capture restarts, run `./Presenter.exe --restart --nvidia` from `artifacts` after a test build. This logs process private memory, local GPU usage and handle count after 12 DLSS 2x sessions in one process and again after a full stop. Use `--restart` alone for FSR or `--restart --dynamic --nvidia` for Dynamic.
 
 The XeSS suite also runs DLSS Balanced preset K with a 1114 × 626 input and 1920 × 1080 output. For a separate visible RTSS test, copy the optional profile to RTSS's Profiles directory as `Presenter.exe.cfg` and enable the FPS display. From `artifacts`, run `./Presenter.exe --balanced "<absolute path to EscapeFromTarkov_Data\Plugins\x86_64>" --rtss --intel`. The test warms up the D3D11 host, checks that RTSS is attached, then presents both swap chains concurrently. Check for `d3d11on12.dll absent` and a final PASS. Remove the temporary test profile afterwards.
 

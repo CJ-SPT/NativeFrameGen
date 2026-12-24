@@ -24,9 +24,10 @@ try {
     . .\Sdk.ps1
     dotnet build .\NativeFrameGen.sln -c Release --nologo "-p:GameAssembly=$assembly"
     if ($LASTEXITCODE) { throw 'Managed plugin build failed.' }
-    function Build-FrameBridge([string]$dir, [switch]$VerifyPixels) {
+    function Build-FrameBridge([string]$dir, [switch]$VerifyPixels, [switch]$Output11) {
         [void][IO.Directory]::CreateDirectory($dir)
         $defines = @(if ($VerifyPixels) { '/DNFG_VERIFY_PIXELS' })
+        if ($Output11) { $defines += '/DNFG_TEST_D3D11_OUTPUT' }
         & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /LD /Iartifacts\sdk @defines Native\Bridge.cpp "/Fo$dir\Bridge.obj" /link artifacts\sdk\ngx\nvsdk_ngx_s.lib d3d12.lib d3d11.lib dxgi.lib dcomp.lib user32.lib advapi32.lib "/out:$dir\NativeFrameGen.Bridge.dll" "/implib:$dir\NativeFrameGen.Bridge.lib"
         if ($LASTEXITCODE) { throw 'Native bridge build failed.' }
     }
@@ -39,7 +40,7 @@ try {
         & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /DNFG_CLIENT /Iartifacts\sdk Tests\Presenter.cpp /Foartifacts\Presenter.obj /link d3d11.lib user32.lib artifacts\NativeFrameGen.Bridge.lib /out:artifacts\Presenter.exe
         if ($LASTEXITCODE) { throw 'Presenter test build failed.' }
         Build-FrameBridge 'artifacts\pixels' -VerifyPixels
-        Copy-Item -LiteralPath .\artifacts\Presenter.exe -Destination .\artifacts\pixels -Force
+        Build-FrameBridge 'artifacts\compat11' -Output11
         function Invoke-FrameTest([string]$dir, [string]$log, [string[]]$options) {
             Push-Location -LiteralPath $dir
             try {
@@ -48,7 +49,8 @@ try {
                 if ($LASTEXITCODE) { throw "Presentation test failed. See $dir\$log" }
             } finally { Pop-Location }
         }
-        foreach ($dir in 'artifacts','artifacts\pixels') {
+        foreach ($dir in 'artifacts','artifacts\pixels','artifacts\compat11') {
+            if ($dir -ne 'artifacts') { Copy-Item -LiteralPath .\artifacts\Presenter.exe -Destination $dir -Force }
             [void][IO.Directory]::CreateDirectory("$dir\ngx")
             Copy-Item -LiteralPath $amd -Destination $dir -Force
             Copy-Item -LiteralPath $nvidia -Destination "$dir\ngx" -Force
@@ -64,6 +66,10 @@ try {
         Invoke-FrameTest 'artifacts\pixels' 'dlaa-dynamic.txt' @('--dlaa',$plugins,'--dynamic','--nvidia')
         Invoke-FrameTest 'artifacts' 'nvidia-pacing.txt' @('--pace','--nvidia')
         Invoke-FrameTest 'artifacts' 'dynamic-pacing.txt' @('--pace','--dynamic','--nvidia')
+        # Exercise both D3D11 presenters concurrently even on machines without RTSS.
+        Invoke-FrameTest 'artifacts\compat11' 'fsr-concurrent.txt' @('--concurrent')
+        Invoke-FrameTest 'artifacts\compat11' 'dlss-concurrent.txt' @('--concurrent','--nvidia')
+        Invoke-FrameTest 'artifacts\compat11' 'dynamic-concurrent.txt' @('--concurrent','--dynamic','--nvidia')
         Copy-Item -LiteralPath $xeRuntimes -Destination 'artifacts' -Force
         Invoke-FrameTest 'artifacts' 'intel.txt' @('--intel')
         Invoke-FrameTest 'artifacts' 'intel-dlaa.txt' @('--dlaa',$plugins,'--intel')

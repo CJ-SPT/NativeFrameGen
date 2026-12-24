@@ -80,6 +80,7 @@ static class MonoTest
         bridge.GetMethod("Simulation").Invoke(instance, new object[] { 1, true });
         bridge.GetMethod("Submit").Invoke(instance, new object[] { 1, frame });
         bridge.GetMethod("Pause").Invoke(instance, new object[] { 1 });
+        bridge.GetMethod("EndCapture").Invoke(instance, null);
         bridge.GetMethod("Stop").Invoke(instance, null);
         var start = (Delegate)bridge.GetField("_start", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(instance);
         var none = IntPtr.Zero;

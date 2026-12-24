@@ -19,7 +19,7 @@
 #include "Nvidia.h"
 #include "Intel.h"
 #include "Dynamic.h"
-#ifdef NFG_VERIFY_PIXELS
+#if defined(NFG_VERIFY_PIXELS) || defined(NFG_TEST_D3D11_OUTPUT)
 #include "../Tests/PixelCheck.h"
 #endif
 
@@ -88,6 +88,63 @@ struct Slot {
 };
 struct Packet { int id = 0; Frame frame{}; UINT presentId{}; };
 
+// RTSS 7.3.5 can crash inside D3D11On12CreateDevice on a D3D12 Present
+// while the game is rendering with D3D11. Present through another D3D11
+// device on the same adapter. Only the worker uses this immediate context.
+struct Presentation11 {
+    ComPtr<ID3D11Device5> device;
+    ComPtr<ID3D11DeviceContext4> context;
+    ComPtr<ID3D12Fence> transfer;
+    ComPtr<ID3D11Fence> transfer11;
+    Image surface;
+    UINT64 value{};
+
+    void create(IDXGIAdapter* adapter, ID3D12Device* producer, UINT w, UINT h) {
+        ComPtr<ID3D11DeviceContext> immediate;
+        if (!device) {
+            ComPtr<ID3D11Device> base;
+            HR(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                nullptr, 0, D3D11_SDK_VERSION, &base, nullptr, nullptr));
+            HR(base.As(&device));
+        }
+        device->GetImmediateContext(&immediate);
+        HR(immediate.As(&context));
+        surface.create(producer, w, h, colorFormat, device.Get());
+        HR(producer->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&transfer)));
+        Handle handle;
+        HR(producer->CreateSharedHandle(transfer.Get(), nullptr, GENERIC_ALL, nullptr, &handle.value));
+        HR(device->OpenSharedFence(handle.value, IID_PPV_ARGS(&transfer11)));
+    }
+
+    void copy(ID3D12CommandQueue* queue, IDXGISwapChain3* chain) {
+        ComPtr<ID3D11Texture2D> back;
+        // D3D11 rotates the flip buffers behind the index-zero resource.
+        HR(chain->GetBuffer(0, IID_PPV_ARGS(&back)));
+        HR(queue->Signal(transfer.Get(), ++value));
+        HR(context->Wait(transfer11.Get(), value));
+        context->CopyResource(back.Get(), surface.shared.Get());
+#ifdef NFG_TEST_D3D11_OUTPUT
+        // Verify the first original and intermediate, outside the pacing run.
+        if (value <= 3) verifyTransfer(device.Get(), context.Get(), surface.shared.Get(), back.Get());
+#endif
+        HR(context->Signal(transfer11.Get(), ++value));
+        context->Flush();
+        // The next D3D12 write may only reuse the surface after the copy.
+        HR(queue->Wait(transfer.Get(), value));
+    }
+};
+
+// Accessed under gate. Avoid creating new queues and reinitializing NGX
+// every time the player spends ten seconds in a menu. Never cache a window,
+// a swap chain, or any capture or interpolation resources.
+struct Runtime {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D11Device5> output11;
+    std::shared_ptr<NvidiaRuntime> nvidia;
+};
+Runtime cached;
+
 class Session {
     // Destroy the device last. DXGI wrappers may drop their device proxy on
     // the last external Release, while slots and fences still own resources.
@@ -124,6 +181,7 @@ class Session {
     Image output;
     ComPtr<ID3D12Resource> preview;
 
+    Presentation11 display11;
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDCompositionTarget> target;
     ComPtr<IDCompositionVisual> visual;
@@ -166,7 +224,17 @@ class Session {
         d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         ComPtr<IDXGISwapChain1> chain;
-        HR(factory->CreateSwapChainForComposition(queue.Get(), &d, nullptr, &chain));
+        bool use11 = GetModuleHandleW(L"RTSSHooks64.dll") != nullptr;
+#ifdef NFG_TEST_D3D11_OUTPUT
+        use11 = true;
+#endif
+        if (use11) {
+            if (device.Get() == cached.device.Get()) display11.device = cached.output11;
+            display11.create(adapter, device.Get(), w, h);
+            HR(factory->CreateSwapChainForComposition(display11.device.Get(), &d, nullptr, &chain));
+        } else {
+            HR(factory->CreateSwapChainForComposition(queue.Get(), &d, nullptr, &chain));
+        }
         HR(chain.As(&swap));
         HR(DCompositionCreateDevice(nullptr, IID_PPV_ARGS(&composition)));
         HR(composition->CreateTargetForHwnd(window, TRUE, &target));
@@ -346,13 +414,15 @@ class Session {
 
     void copyToBackBuffer(ID3D12Resource* image) {
         ComPtr<ID3D12Resource> dest;
-        HR(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&dest)));
+        if (display11.device) dest = display11.surface.resource;
+        else HR(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&dest)));
         transition(image, common, copySrc);
         transition(dest.Get(), common, D3D12_RESOURCE_STATE_COPY_DEST);
         commands->CopyResource(dest.Get(), image);
         transition(dest.Get(), D3D12_RESOURCE_STATE_COPY_DEST, common);
         transition(image, copySrc, common);
         execute();
+        if (display11.device) display11.copy(queue.Get(), swap.Get());
     }
 
     // Match distinct frame IDs reported by DXGI to our own accepted presents.
@@ -530,8 +600,8 @@ class Session {
         }
         visible = 0;
         try {
-            if (useIntel) {
-                // Include interpolation work the proxy submitted after our copy.
+            if (useIntel || display11.device) {
+                // Include proxy interpolation or the final D3D11 transfer.
                 HR(queue->Signal(finished.Get(), completed+1));
                 ++completed;
             }
@@ -567,7 +637,8 @@ public:
         HR(dxgi->GetAdapter(&adapter));
         HR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)));
         D3D12_COMMAND_QUEUE_DESC q{};
-        HR(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
+        if (device.Get() == cached.device.Get()) queue = cached.queue;
+        else HR(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
         for (auto& slot : slots) for (auto& batch : slot.batches) {
             HR(device->CreateCommandAllocator(q.Type, IID_PPV_ARGS(&batch.allocator)));
             HR(device->CreateCommandList(0, q.Type, batch.allocator.Get(), nullptr, IID_PPV_ARGS(&batch.list)));
@@ -613,7 +684,7 @@ public:
         setupPresentation(adapter.Get());
 
         if (useNvidia) {
-            int maximum = nvidia.initialize(runtime, device.Get());
+            int maximum = nvidia.initialize(runtime, device.Get(), cached.nvidia);
             if (maximum < (mode == DynamicDLSS ? 3 : multiplier))
                 throw std::runtime_error("Selected NVIDIA mode is unavailable on the game's GPU");
             if (mode == DynamicDLSS) dynamicMaximum = maximum;
@@ -641,6 +712,18 @@ public:
         desc.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED;
         desc.backBufferFormat = FFX_API_SURFACE_FORMAT_R8G8B8A8_UNORM;
         AMD(create(&context, &desc.header, nullptr));
+    }
+
+    void keepRuntime() const {
+        if (failed) return;
+        if (device.Get() != cached.device.Get()) {
+            Runtime previous;
+            std::swap(cached, previous);
+            cached.device = device;
+            cached.queue = queue;
+        }
+        if (display11.device) cached.output11 = display11.device;
+        if (useNvidia) cached.nvidia = nvidia.engine();
     }
 
     void fail(const char* why) {
@@ -813,7 +896,7 @@ NFG int NfgNvidiaMax(HMODULE runtime, unsigned deviceId) {
     if (!runtime) return 0;
     return probeAdapter(0x10de, deviceId, [&](ID3D12Device* gpu) {
         Nvidia probe;
-        return probe.initialize(runtime, gpu);
+        return probe.initialize(runtime, gpu, cached.nvidia);
     });
 }
 
@@ -864,9 +947,22 @@ NFG void __stdcall NfgRender(int eventId) {
     catch (const std::exception& e) { live->fail(e.what()); }
     catch (...) { live->fail("Render callback failed"); }
 }
-NFG void NfgStop() {
+NFG void NfgEndCapture() {
     std::unique_ptr<Session> stop;
-    { std::lock_guard guard(gate); stop.swap(live); }
+    {
+        std::lock_guard guard(gate);
+        stop.swap(live);
+        if (stop) stop->keepRuntime();
+    }
+}
+NFG void NfgStop() {
+    Runtime runtime;
+    std::unique_ptr<Session> stop;
+    {
+        std::lock_guard guard(gate);
+        stop.swap(live);
+        std::swap(runtime, cached);
+    }
 }
 NFG Stats NfgStats() {
     std::lock_guard guard(gate);

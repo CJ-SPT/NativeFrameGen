@@ -72,6 +72,7 @@ internal sealed unsafe class Bridge
     private readonly SimulationFn _simulation;
     private readonly FrameFn _frame;
     private readonly PauseFn _pause;
+    private readonly StopFn _endCapture;
     private readonly StopFn _stop;
     private readonly StatsFn _stats;
     private readonly DisplayFn _display;
@@ -95,6 +96,7 @@ internal sealed unsafe class Bridge
         _nvidiaMax = Bind<NvidiaMaxFn>("NfgNvidiaMax");
         _frame = Bind<FrameFn>("NfgFrameV2");
         _pause = Bind<PauseFn>("NfgPause");
+        _endCapture = Bind<StopFn>("NfgEndCapture");
         _stats = Bind<StatsFn>("NfgStats");
         _display = Bind<DisplayFn>("NfgDisplayV2");
         _stop = Bind<StopFn>("NfgStop");
@@ -172,5 +174,6 @@ internal sealed unsafe class Bridge
     public Stats Stats => _stats();
     public DisplayStats Display => _display();
     public void Pause(int id) => _pause(id);
+    public void EndCapture() => _endCapture();
     public void Stop() => _stop();
 }

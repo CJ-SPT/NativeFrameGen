@@ -1,6 +1,37 @@
 #pragma once
 #include <cmath>
 
+#ifdef NFG_TEST_D3D11_OUTPUT
+// Compare the actual D3D11 back buffer with the D3D12 producer's shared
+// surface. The test scene has a bright square crossing the center scanline.
+static void verifyTransfer(ID3D11Device* device, ID3D11DeviceContext* ctx,
+                           ID3D11Texture2D* shared, ID3D11Texture2D* back) {
+    D3D11_TEXTURE2D_DESC desc{};
+    back->GetDesc(&desc);
+    UINT y = desc.Height / 2;
+    D3D11_BOX row{0,y,0,desc.Width,y+1,1};
+    desc.Height = 2;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device->CreateTexture2D(&desc,nullptr,&staging)))
+        throw std::runtime_error("Cannot allocate D3D11 transfer readback");
+    ctx->CopySubresourceRegion(staging.Get(),0,0,0,0,shared,0,&row);
+    ctx->CopySubresourceRegion(staging.Get(),0,0,1,0,back,0,&row);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)))
+        throw std::runtime_error("Cannot map D3D11 transfer readback");
+    auto data = static_cast<const BYTE*>(mapped.pData);
+    bool same = !memcmp(data,data+mapped.RowPitch,4*desc.Width);
+    bool detail = false;
+    for (UINT x=1; x<desc.Width; ++x) detail |= data[x*4] != data[0];
+    ctx->Unmap(staging.Get(),0);
+    if (!same || !detail) throw std::runtime_error("Blank or mismatched D3D11 back buffer");
+    puts("PASS: D3D11 back buffer matches shared scanline.");
+}
+#endif
+
 // Compiled only into the test DLL. Read the center row of the actual output
 // created by the backend, before its presentation. Presenter.cpp moves a
 // 129-pixel target 16 pixels per frame or 8 per subframe and cuts at input 6.

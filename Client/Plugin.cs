@@ -14,7 +14,7 @@ using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
-[BepInPlugin(Id, "Native Frame Generation", "1.1.0")]
+[BepInPlugin(Id, "Native Frame Generation", "1.1.1")]
 [BepInDependency("com.SPT.core", "4.1.0")]
 public sealed class Plugin : BaseUnityPlugin
 {
@@ -138,6 +138,7 @@ public sealed class Plugin : BaseUnityPlugin
                 _reflexWarning = false;
                 _failed = false;
                 _current = _mode.Value;
+                if (_current == GenerationMode.Off) _bridge?.Stop();
             }
             if (_current == GenerationMode.Off)
             {
@@ -302,6 +303,7 @@ public sealed class Plugin : BaseUnityPlugin
         _feedback.Wait(_current, $"Capture suspended. {ex.Message.Split('\n')[0]} Switch off and on to retry.");
         Logger.LogError($"Frame generation suspended. Switch off and on to retry. {ex}");
         Stop();
+        _bridge?.Stop();
     }
 
     private void Stop()
@@ -331,6 +333,8 @@ public sealed class Plugin : BaseUnityPlugin
     private void OnDestroy()
     {
         Stop();
+        _bridge?.Stop();
+        _bridge = null;
         _menu?.Dispose();
         _menu = null;
         _dlaa?.Dispose();

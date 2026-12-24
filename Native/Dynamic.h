@@ -46,6 +46,9 @@ public:
         const double ratio = std::clamp(double(sourceMs) / period, 1.0, double(maximum));
         int count = int(ratio + remainder + .5);
         remainder = reset ? 0.0 : remainder + ratio - count;
-        return {count, float(sourceMs / ratio), true, reset};
+        // NGX places the intermediates at fractions of this pair, not the
+        // average multiplier. Keep original-to-original time constant when
+        // alternating e.g. 2 and 3 outputs for a 2.4x target.
+        return {count, sourceMs / count, true, reset};
     }
 };

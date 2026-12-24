@@ -5,22 +5,23 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <memory>
+#include <wrl/client.h>
 #include <stdexcept>
 #include <string>
 #include "ngx/nvsdk_ngx_helpers_dlssg_d3d.h"
 
 // This software contains source code provided by NVIDIA Corporation.
-// One NGX instance per D3D12 session. Never shut down another device or the
-// game's D3D11 upscaler. Calls run sequentially (setup, worker, teardown).
-class Nvidia {
-    ID3D12Device* device{};
-    NVSDK_NGX_Parameter* params{};
-    NVSDK_NGX_Handle* feature{};
+// Reinitializing NGX at every menu timeout grows private memory on the
+// RTX 5070. Retain just one device initialization, never a camera's textures,
+// feature, parameter map or history. Leave Unity's D3D11 upscaler alone.
+class NvidiaRuntime {
     std::wstring directory, data;
     const wchar_t* path{};
     NVSDK_NGX_FeatureCommonInfo info{};
-    DirectX::XMFLOAT4X4 previous{};
-    NVSDK_NGX_DLSSG_Opt_Eval_Params camera{};
+public:
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    HMODULE module;
 
     static void check(NVSDK_NGX_Result code, const char* operation) {
         if (NVSDK_NGX_FAILED(code)) {
@@ -30,6 +31,38 @@ class Nvidia {
         }
     }
 
+    NvidiaRuntime(const NvidiaRuntime&) = delete;
+    NvidiaRuntime& operator=(const NvidiaRuntime&) = delete;
+    ~NvidiaRuntime() { NVSDK_NGX_D3D12_Shutdown1(device.Get()); }
+
+    NvidiaRuntime(HMODULE runtime, ID3D12Device* gpu) : device(gpu), module(runtime) {
+        wchar_t filename[32768];
+        DWORD length = runtime ? GetModuleFileNameW(runtime, filename, _countof(filename)) : 0;
+        if (!length || length >= _countof(filename))
+            throw std::runtime_error("Missing NVIDIA Frame Generation runtime");
+        directory = std::filesystem::path(filename).parent_path().wstring();
+        path = directory.c_str();
+        info.PathListInfo = {&path, 1};
+        length = GetEnvironmentVariableW(L"LOCALAPPDATA", filename, _countof(filename));
+        if (!length || length >= _countof(filename))
+            throw std::runtime_error("Cannot locate NVIDIA application data folder");
+        data = (std::filesystem::path(filename) / L"NativeFrameGen" / L"NGX").wstring();
+        std::filesystem::create_directories(data);
+        check(NVSDK_NGX_D3D12_Init_with_ProjectID("fef92c14-8754-4887-90b6-408eeee343f0",
+            NVSDK_NGX_ENGINE_TYPE_UNITY, "2022.3.43f1", data.c_str(), gpu, &info), "initialization");
+    }
+};
+
+class Nvidia {
+    std::shared_ptr<NvidiaRuntime> runtime;
+    NVSDK_NGX_Parameter* params{};
+    NVSDK_NGX_Handle* feature{};
+    DirectX::XMFLOAT4X4 previous{};
+    NVSDK_NGX_DLSSG_Opt_Eval_Params camera{};
+
+    static void check(NVSDK_NGX_Result code, const char* operation) {
+        NvidiaRuntime::check(code, operation);
+    }
     static void store(float (&dst)[4][4], DirectX::FXMMATRIX value) {
         DirectX::XMFLOAT4X4 matrix;
         DirectX::XMStoreFloat4x4(&matrix, value);
@@ -48,25 +81,13 @@ public:
     ~Nvidia() {
         if (feature) NVSDK_NGX_D3D12_ReleaseFeature(feature);
         if (params) NVSDK_NGX_D3D12_DestroyParameters(params);
-        if (device) NVSDK_NGX_D3D12_Shutdown1(device);
     }
 
-    int initialize(HMODULE runtime, ID3D12Device* gpu) {
-        wchar_t filename[32768];
-        DWORD length = runtime ? GetModuleFileNameW(runtime, filename, _countof(filename)) : 0;
-        if (!length || length >= _countof(filename))
-            throw std::runtime_error("Missing NVIDIA Frame Generation runtime");
-        directory = std::filesystem::path(filename).parent_path().wstring();
-        path = directory.c_str();
-        info.PathListInfo = {&path, 1};
-        length = GetEnvironmentVariableW(L"LOCALAPPDATA", filename, _countof(filename));
-        if (!length || length >= _countof(filename))
-            throw std::runtime_error("Cannot locate NVIDIA application data folder");
-        data = (std::filesystem::path(filename) / L"NativeFrameGen" / L"NGX").wstring();
-        std::filesystem::create_directories(data);
-        check(NVSDK_NGX_D3D12_Init_with_ProjectID("fef92c14-8754-4887-90b6-408eeee343f0",
-            NVSDK_NGX_ENGINE_TYPE_UNITY, "6000.5.7f1", data.c_str(), gpu, &info), "initialization");
-        device = gpu;
+    std::shared_ptr<NvidiaRuntime> engine() const { return runtime; }
+
+    int initialize(HMODULE module, ID3D12Device* gpu, const std::shared_ptr<NvidiaRuntime>& cached) {
+        runtime = cached && cached->device.Get() == gpu && cached->module == module
+            ? cached : std::make_shared<NvidiaRuntime>(module, gpu);
         check(NVSDK_NGX_D3D12_GetCapabilityParameters(&params), "capability query");
         int available = 0;
         check(params->Get(NVSDK_NGX_Parameter_FrameGeneration_Available, &available), "availability");

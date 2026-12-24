@@ -39,6 +39,7 @@ NFG void NfgSimulation(int session, int begin);
 NFG int NfgFrameV2(int session, const Frame* data);
 NFG void NfgPause(int session);
 NFG void __stdcall NfgRender(int eventId);
+NFG void NfgEndCapture(); // Release camera resources, allow NGX initialization reuse.
 NFG void NfgStop();
 NFG Stats NfgStats();
 NFG DisplayStats NfgDisplayV2();
