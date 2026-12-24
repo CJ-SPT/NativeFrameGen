@@ -2,7 +2,7 @@
 
 ### About
 
-**Version 1.1.0** · SPT 5.0.0 · Client only · Experimental
+**Version 1.1.1** · SPT 5.0.0 · Client only · Experimental
 
 **Native Frame Generation** adds a **Frame Generation** dropdown to Tarkov’s **Settings → Graphics** menu. Choose **AMD FSR**, **NVIDIA DLSS** or **Intel XeSS** for smoother motion while you scan a treeline, track a target or swing around a corner.
 
@@ -24,7 +24,7 @@ Start with **2x**. Higher multipliers are most useful when your monitor has enou
 
 #### When does it run?
 
-Frame generation runs **in first person during raids**, including through magnified scopes. It pauses when you open your inventory, enter a menu or Alt+Tab. It stays off in the hideout.
+Frame generation stays active **in first person during raids**, including through magnified scopes, inventory, looting and in-raid menus. You can leave a menu open for as long as you like. If you Alt+Tab or the raid camera temporarily stops rendering, the mod keeps the session ready to resume. Frame generation stays off in the hideout and main menu.
 
 ### Installation
 

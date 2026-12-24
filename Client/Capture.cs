@@ -8,10 +8,18 @@ using CaptureTarget = UnityEngine.Rendering.RenderTargetIdentifier;
 
 namespace NativeFrameGen;
 
-// One session per display size, render size, camera and upscaler. The two camera
-// buffers record once. The final screen copy is queued separately after UI rendering.
-internal sealed class Capture(Bridge bridge, Camera camera, int width, int height,
-    Vector2Int renderSize, bool dlss, bool separateHud, GenerationMode mode) : IDisposable
+internal readonly record struct RaidView(bool Scoped, bool Menu)
+{
+    internal bool Continues(RaidView previous, int lastFrame, int frame, float seconds) =>
+        lastFrame >= 0 && frame == lastFrame + 1 && seconds <= .1f && this == previous;
+}
+
+internal readonly record struct CaptureFormat(int Width, int Height, int RenderWidth, int RenderHeight,
+    bool Dlss, bool SeparateHud);
+
+// The textures belong to the session. Compatible replacement cameras can
+// reuse the same buffers and native presenter without a stop/start cycle.
+internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMode mode) : IDisposable
 {
     private const CameraEvent Inputs = CameraEvent.BeforeImageEffects;
     private const CameraEvent Output = CameraEvent.AfterEverything;
@@ -22,12 +30,12 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
     private int _session, _lastFrame = -1;
     private Vector3 _position, _forward;
     private float _fov;
-    private bool _attached, _lastScoped;
+    private Camera? _camera;
+    private RaidView _lastView;
     public bool UseBlit { get; set; }
     public int ScopeChanges { get; private set; }
     public Stats Stats => bridge.Stats;
-    public bool Matches(Camera cam, int w, int h, Vector2Int size, bool isDlss, bool hud) =>
-        cam == camera && w == width && h == height && renderSize == size && dlss == isDlss && separateHud == hud;
+    public CaptureFormat Format { get; } = format;
 
     private static RenderTexture Create(string name, int w, int h, GraphicsFormat format)
     {
@@ -42,10 +50,10 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         // Gamma projects already produce display-encoded values in a UNorm target.
         var colorFormat = QualitySettings.activeColorSpace == ColorSpace.Gamma
             ? GraphicsFormat.R8G8B8A8_UNorm : GraphicsFormat.R8G8B8A8_SRGB;
-        _color = Create("Final", width, height, colorFormat);
-        if (separateHud) _scene = Create("Scene", width, height, colorFormat);
-        _depth = Create("Depth", renderSize.x, renderSize.y, GraphicsFormat.R32_SFloat);
-        _motion = Create("Motion", renderSize.x, renderSize.y, GraphicsFormat.R16G16_SFloat);
+        _color = Create("Final", Format.Width, Format.Height, colorFormat);
+        if (Format.SeparateHud) _scene = Create("Scene", Format.Width, Format.Height, colorFormat);
+        _depth = Create("Depth", Format.RenderWidth, Format.RenderHeight, GraphicsFormat.R32_SFloat);
+        _motion = Create("Motion", Format.RenderWidth, Format.RenderHeight, GraphicsFormat.R16G16_SFloat);
         _copy = new Material(shader) {hideFlags = HideFlags.HideAndDontSave};
         if (_copy.passCount != 1) throw new InvalidOperationException("Unexpected EFT motion and depth shader.");
         _triangle = new Mesh
@@ -79,43 +87,52 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
     // attached camera has no previous Update, so begin its first sample here.
     public void BeginSimulation()
     {
-        if (_attached && mode.IsIntel()) bridge.Simulation(_session, true);
+        if (_camera is not null && mode.IsIntel()) bridge.Simulation(_session, true);
     }
 
-    public void Attach()
+    public void Attach(Camera camera)
     {
         if (mode.IsIntel())
         {
-            if (!_attached) bridge.Simulation(_session, true);
+            if (_camera is null) bridge.Simulation(_session, true);
             bridge.Simulation(_session, false);
         }
-        if (_attached) return;
-        _attached = true;
+        if (_camera == camera) return;
+        DetachCamera();
+        _camera = camera;
         camera.AddCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.AddCommandBuffer(Output, _sceneCopy);
     }
 
     public void Pause()
     {
-        if (!_attached) return;
-        _attached = false;
-        _lastFrame = -1;
+        // A destroyed Unity camera still has a managed wrapper until detached.
+        if (_camera is null) return;
         bridge.Pause(_session);
-        if (!camera) return;
+        DetachCamera();
+    }
+
+    private void DetachCamera()
+    {
+        var camera = _camera;
+        _camera = null;
+        _lastFrame = -1;
+        if (camera == null) return;
         camera.RemoveCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.RemoveCommandBuffer(Output, _sceneCopy);
     }
 
-    public void EndFrame(Vector2 jitter, bool scoped, int targetFps)
+    public bool EndFrame(Vector2 jitter, RaidView view, int targetFps)
     {
-        if (!_attached || !camera || !camera.isActiveAndEnabled || _lastFrame == Time.frameCount) return;
+        var camera = _camera;
+        if (camera == null || !camera.isActiveAndEnabled || _lastFrame == Time.frameCount) return false;
         if (!_color!.IsCreated() || !_depth!.IsCreated() || !_motion!.IsCreated() ||
             (_scene != null && !_scene.IsCreated())) throw new InvalidOperationException("Capture target was lost.");
         var t = camera.transform;
         var pos = t.position;
         var forward = t.forward;
         float fov = camera.fieldOfView;
-        bool cut = _lastFrame < 0 || scoped != _lastScoped || Time.frameCount != _lastFrame+1 || Time.unscaledDeltaTime > .1f ||
+        bool cut = !view.Continues(_lastView, _lastFrame, Time.frameCount, Time.unscaledDeltaTime) ||
             (pos - _position).sqrMagnitude > 4 || Vector3.Dot(_forward, forward) < .8f || Math.Abs(fov - _fov) > 5;
         var input = new Frame
         {
@@ -125,7 +142,7 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
             TargetFps = targetFps,
             JitterX = jitter.x, JitterY = jitter.y,
             // EFT encodes current minus previous in top-left UV coordinates.
-            ScaleX = -renderSize.x, ScaleY = -renderSize.y, Reset = cut ? 1 : 0, Copied = UseBlit ? 1 : 0
+            ScaleX = -Format.RenderWidth, ScaleY = -Format.RenderHeight, Reset = cut ? 1 : 0, Copied = UseBlit ? 1 : 0
         };
         if (mode != GenerationMode.FSR2x)
         {
@@ -140,12 +157,13 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         Graphics.SetRenderTarget((RenderTexture)null!);
         if (UseBlit) Graphics.ExecuteCommandBuffer(_finalCopy);
         bridge.Submit(_session, input);
-        if (_lastFrame >= 0 && scoped != _lastScoped) ++ScopeChanges;
+        if (_lastFrame >= 0 && view.Scoped != _lastView.Scoped) ++ScopeChanges;
         _lastFrame = Time.frameCount;
-        _lastScoped = scoped;
+        _lastView = view;
         _position = pos;
         _forward = forward;
         _fov = fov;
+        return true;
     }
 
     public void Dispose()

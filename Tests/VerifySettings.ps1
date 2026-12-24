@@ -18,6 +18,28 @@ if ([Runtime.InteropServices.Marshal]::SizeOf([type]$frame) -ne 220 -or
 }
 $static = [Reflection.BindingFlags]'Static,NonPublic'
 $instance = [Reflection.BindingFlags]'Instance,NonPublic'
+
+# Menu and scope transitions cut history once. Consecutive frames in either
+# view can interpolate for the entire time the camera supplies valid inputs.
+$view = $plugin.GetType('NativeFrameGen.RaidView',$true)
+$makeView = $view.GetConstructors()[0]
+$play = $makeView.Invoke(@($false,$false))
+$menu = $makeView.Invoke(@($false,$true))
+$scope = $makeView.Invoke(@($true,$false))
+$continues = $view.GetMethod('Continues',$instance)
+$dt = [float](1/60)
+foreach ($transition in @(@($play,$menu),@($menu,$play),@($play,$scope),@($scope,$play),@($scope,$menu))) {
+    if ($continues.Invoke($transition[1],@($transition[0],10,11,$dt))) { throw 'Blended across a menu or scope change.' }
+}
+for ($i = 1; $i -le 1200; $i++) {
+    if (!$continues.Invoke($menu,@($menu,$i,($i+1),$dt))) { throw "Lost menu history at frame $i." }
+}
+if ($continues.Invoke($play,@($play,-1,0,$dt)) -or $continues.Invoke($play,@($play,10,12,$dt)) -or
+    $continues.Invoke($play,@($play,10,11,[float]0.2)) -or !$continues.Invoke($play,@($play,11,12,$dt))) {
+    throw 'Incorrect history reset on a fresh camera, frame gap, hitch or resume.'
+}
+Write-Output 'PASS: menu and scope transitions, 20 seconds of menu history, camera gaps and resume.'
+
 $method = $plugin.GetType('NativeFrameGen.Availability',$true).GetMethod('Modes',$static)
 $type = $plugin.GetType('NativeFrameGen.ModeSetting',$true)
 $ctor = $type.GetConstructors($instance)[0]

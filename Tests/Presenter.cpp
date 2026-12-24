@@ -128,6 +128,7 @@ static int pacing(int id, Frame frame, ID3D11DeviceContext* ctx, ID3D11Texture2D
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     const bool dynamic = argc>2 && std::wcscmp(argv[argc-2],L"--dynamic")==0;
+    const bool longGap = argc>1 && std::wcscmp(argv[1],L"--long-gap")==0;
     if (dynamic && checkDynamic()) return 1;
     const bool rtss=argc>2 && std::wcscmp(argv[argc-2],L"--rtss")==0;
     const bool visible=rtss || (argc>1 && std::wcscmp(argv[1],L"--display")==0);
@@ -385,6 +386,10 @@ int wmain(int argc, wchar_t** argv) {
         TEST(!NfgStats().visible && NfgStats().captures==last.captures);
         if (intel) TEST(childState(window,false));
         printf("PAUSE: visual detached in %.2f ms\n",std::chrono::duration<double,std::milli>(Clock::now()-pauseStart).count());
+        if (longGap && !pass && mode==firstMode) {
+            Sleep(10250);
+            TEST(!NfgStats().visible && !NfgStats().failed && NfgStats().realPresents==last.realPresents);
+        }
         frame.reset=0;
         frame.targetFps=0;
         // Present unbinds a flip-model back buffer. Repopulate it as Unity does on resume.
@@ -396,6 +401,7 @@ int wmain(int argc, wchar_t** argv) {
         for(int j=0; j<500 && NfgStats().realPresents==last.realPresents && !NfgStats().failed; ++j) Sleep(2);
         TEST(NfgStats().visible && NfgStats().realPresents==last.realPresents+1 &&
              NfgStats().extraPresents==last.extraPresents);
+        if (longGap && !pass && mode==firstMode) puts("PASS: same session resumed after a 10.25 second gap.");
         if (dynamic) {
             auto state = NfgDisplayV2();
             TEST(state.targetFps == (state.hz ? state.hz : 60));

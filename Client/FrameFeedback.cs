@@ -1,6 +1,6 @@
 namespace NativeFrameGen;
 
-// The menu pauses capture. Keep the last completed sample for inspection there.
+// Keep the last completed sample through temporary camera or focus gaps.
 // Count actual submissions, never the selected multiplier or evaluation calls.
 internal sealed class FrameFeedback
 {

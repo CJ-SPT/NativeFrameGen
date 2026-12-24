@@ -1,8 +1,8 @@
 # Native Frame Generation for SPT 5
 
-**1.1.0 · Windows x64 · SPT 5.0.0 · EFT 1.3.5.1.48982 · Unity 6000.5.7f1**
+**1.1.1 · Windows x64 · SPT 5.0.0 · EFT 1.3.5.1.48982 · Unity 6000.5.7f1**
 
-Experimental client plugin. [Forge description](modpage.md) · [Download 1.1.0](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.1.0/NativeFrameGen-1.1.0.zip) · [Patch notes](PATCHNOTES-1.1.0.md)
+Experimental client plugin. [Forge description](modpage.md) · [Releases](https://github.com/CJ-SPT/NativeFrameGen/releases) · [Patch notes](PATCHNOTES-1.1.1.md)
 
 > **Tarkov’s in-game FPS counter doesn’t count generated frames.** It shows the game’s base frame rate, so the number can stay the same even when motion looks smoother. See [Checking performance](#checking-performance) to verify that frame generation is working.
 
@@ -30,7 +30,9 @@ The plugin checks NVIDIA and Intel support independently at startup and again on
 
 **For Intel XeSS**, select FSR 3.0, DLSS or DLAA as usual, turn **NVIDIA Reflex** off if present, then pick **Intel XeSS (2x)** under **Frame Generation** and save. The plugin leaves the Reflex setting under your control and suspends XeSS while Reflex is on. [Intel's XeSS-FG guide](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md) lists Shader Model 6.4 support for non-Intel GPUs and a maximum of 2x on those GPUs. This integration adds frame generation only.
 
-Only local first-person raids are captured, including magnified scopes. Opening the inventory or menus and losing focus pause capture. The scope uses the main camera's motion and depth, so check for artifacts around the lens. Try disabling **Advanced → SeparateHUD** for HUD artifacts. If the log reports suspension, switch to Off and save, then reselect a mode and save.
+Frame generation stays active in local first-person raids, including magnified scopes, inventory, looting and in-raid menus. Opening or closing a menu resets interpolation history. If the game loses focus or the raid camera stops rendering, the plugin hides its output and keeps the session ready to resume. There is no 10-second timeout. Leaving the raid or turning frame generation off releases the session.
+
+The scope uses the main camera's motion and depth, so check for artifacts around the lens. Try disabling **Advanced → SeparateHUD** for HUD artifacts. If the log reports suspension, switch to Off and save, then reselect a mode and save.
 
 ## Dynamic Multi Frame Generation
 
@@ -52,13 +54,15 @@ The same preference is available under **Native Frame Generation → Graphics �
 
 ## Checking performance
 
-Spend a few seconds in first person, then open **Settings → Graphics** during the raid and hover over **Frame Generation**. The tooltip keeps the last one-second sample while capture is paused. It shows the original, generated and dropped frame counts or a reason capture is waiting. **XeSS queued** comes from Intel's swap chain. Windows may display fewer frames. This readout works with debug logging off.
+Open **Settings → Graphics** during a raid and hover over **Frame Generation**. The tooltip shows original, generated and dropped frame counts for the latest one-second sample, or a reason capture is waiting. Samples can include in-raid menus. **XeSS queued** comes from Intel's swap chain. Windows may display fewer frames. This readout works with debug logging off.
 
 On a Radeon GPU, enable **AMD FSR 3.0** for upscaling, select **Intel XeSS (2x)** for frame generation and save. Keep other frame generation software off during the test. The plugin uses the active FSR 3 copy material for depth and motion when available.
 
 Enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager to log capture state changes, frame statistics and session summaries. This is off by default. Startup messages, warnings and errors remain visible.
 
 Search `BepInEx/LogOutput.log` for `Native Frame Generation`. The in-game FPS counter tracks original frames. `submitted/s` includes generated frames. Windows may skip submissions, and DXGI display samples can be incomplete. The plugin leaves monitor settings and frame limits alone.
+
+To check session reuse, open your inventory for 20 seconds and close it without changing graphics settings. With debug logging enabled, look for `Capturing in-raid menu frames` or a camera wait message followed by `Capturing first-person frames`. There should be no `Closing frame generation session` or new `Starting` entry during that sequence.
 
 In Dynamic mode, look for `Dynamic target` and the latest multiplier. The multiplier can change between consecutive inputs. Use `submitted/s` to check the average over the sample period.
 
@@ -91,7 +95,7 @@ Keep the project under `<SPT>/Development`. Use PowerShell 7.3+, a .NET 10 SDK o
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs, exercises the presenter in a hidden window and packages the mod. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs, exercises the presenter in a hidden window and packages the mod as `artifacts/NativeFrameGen-1.1.1.zip` and `artifacts/NativeFrameGen.zip`. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
 [Sdk.ps1](Sdk.ps1) caches pinned [AMD FidelityFX SDK v2.0.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.0.0) and [NVIDIA DLSS SDK 310.9.16](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689) components after checking hashes and runtime signatures. The release includes [AMD's notice](AMD-LICENSE.md) and the [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). This software contains source code provided by NVIDIA Corporation. Review the SDK distribution and attribution terms before publication.
 
@@ -101,7 +105,7 @@ This command builds both DLLs, exercises the presenter in a hidden window and pa
 
 - [GraphicsMenu.cs](Client/GraphicsMenu.cs) integrates both graphics controls, tooltips and Save/Discard behavior. [Plugin.cs](Client/Plugin.cs) selects the local raid camera and controls the capture lifetime.
 - [Dlaa.cs](Client/Dlaa.cs) selects [NVIDIA's DLAA quality value](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/include/nvsdk_ngx_defs.h) on a copy of the Quality profile at renderer creation and reconfigures existing cameras on settings changes. The readout compares the first-person camera input, DLSS evaluation dimensions and output target after the renderer advances. The game owns the renderer, jitter and DLSS runtime. The original profile and saved game enum stay intact.
-- [Capture.cs](Client/Capture.cs) collects motion, reversed depth, display color and optional pre-HUD color. It supplies unjittered GPU projection and view matrices to the NVIDIA and Intel backends. [FrameFeedback.cs](Client/FrameFeedback.cs) records submissions for the Graphics tooltip.
+- [Capture.cs](Client/Capture.cs) collects motion, reversed depth, display color and optional pre-HUD color. A replacement camera with the same output size, render size, upscaler and HUD setting reuses the session. Menu and scope changes reset history on the next submitted frame. [FrameFeedback.cs](Client/FrameFeedback.cs) records submissions for the Graphics tooltip.
 - [Bridge.cpp](Native/Bridge.cpp) transfers D3D11 textures through GPU-shared resources to the D3D12 device on the same adapter. AMD and NVIDIA use DirectComposition. Camera cuts, input gaps, scope transitions and resume reset history. The bridge retains the game's original swap chain.
 - [Intel.h](Native/Intel.h) connects XeLL to the Intel proxy swap chain on a non-interactive child window. XeSS-FG handles interpolation and pacing. Debug counts come from the SDK's last present status. They count queued frames and cannot confirm physical display. The Intel tests cover DLAA, pacing, both HUD paths, child visibility, history resets and teardown. The Intel proxy owns its output images, so these tests check submission counts without pixel readback.
 - [Nvidia.h](Native/Nvidia.h) uses the direct NGX D3D12 API. It updates the previous camera once per consumed input, converts UV motion into signed render-pixel units, and evaluates each intermediate with a one-based index. The experimental normalized-scale implementation missed target positions. Both fractional and integral position tests passed after conversion to pixels.

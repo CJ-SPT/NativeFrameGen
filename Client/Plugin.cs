@@ -19,7 +19,7 @@ using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
-[BepInPlugin(Id, "Native Frame Generation", "1.1.0")]
+[BepInPlugin(Id, "Native Frame Generation", "1.1.1")]
 [BepInDependency("com.sptushonka.core", "5.0.0")]
 public sealed class Plugin : BasePlugin
 {
@@ -34,12 +34,14 @@ public sealed class Plugin : BasePlugin
     private Dlaa? _dlaa;
     private Bridge? _bridge;
     private Capture? _capture;
+    private CaptureFormat? _pendingFormat;
     private JitterMath? _jitter;
-    private bool _failed, _sdr, _scoped;
+    private bool _failed, _sdr;
+    private RaidView _view;
     private bool _reflexWarning;
-    private int _prepared = -1, _sent;
+    private int _prepared = -1, _sent, _startupFrames;
     private int _previousSent;
-    private float _report, _pauseTime, _sampleStart;
+    private float _report, _sampleStart;
     private Stats _previous;
     private DisplayStats _previousDisplay;
     private string? _state;
@@ -102,9 +104,22 @@ public sealed class Plugin : BasePlugin
         Log.LogInfo($"Graphics menu integration ready. Frame generation mode: {_mode.Value}.");
     }
 
-    private void Waiting(string state, bool paused = false)
+    private void Waiting(string state)
     {
-        _feedback.Wait(_current, state, paused);
+        _feedback.Wait(_current, state);
+        State(state);
+    }
+
+    // Hide stale output when the raid cannot supply inputs. Keep the GPU session
+    // until the raid ends or its configuration changes, regardless of gap length.
+    private void PauseCapture(string state)
+    {
+        _capture?.Pause();
+        _pendingFormat = null;
+        _jitter = null;
+        _report = 0;
+        _startupFrames = 0;
+        _feedback.Wait(_current, state, paused: _capture != null);
         State(state);
     }
 
@@ -147,14 +162,6 @@ public sealed class Plugin : BasePlugin
                 Waiting("Waiting for an active first-person raid.");
                 return;
             }
-            // CameraManagerRs.IsActive can throw while the camera is being created.
-            // Inspect the Unity camera only after the manager has assigned it.
-            if (!CameraManager.Exist || CameraManager.Instance is not { } manager || !manager.Camera)
-            {
-                Stop();
-                Waiting("Waiting for the raid camera.");
-                return;
-            }
             if (Availability.DisplayIssue(SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
                 SystemInfo.usesReversedZBuffer, _sdr, Screen.fullScreenMode == FullScreenMode.ExclusiveFullScreen) is { } displayIssue)
             {
@@ -162,7 +169,6 @@ public sealed class Plugin : BasePlugin
                 Waiting(displayIssue);
                 return;
             }
-            var cam = manager.Camera;
             if (_current.IsIntel() && SystemInfo.graphicsDeviceVendorID == 0x10de &&
                 EFT.UI.ItemUiContext.Instance?.SettingsManager?.Graphics?.Settings?.NVidiaReflex is { } reflex &&
                 reflex.Value != EFT.Settings.Graphics.ENvidiaReflexMode.Off)
@@ -174,26 +180,23 @@ public sealed class Plugin : BasePlugin
                 return;
             }
             _reflexWarning = false;
-            if (!Application.isFocused || !cam || !cam.isActiveAndEnabled || player.IsInventoryOpened ||
-                (Cursor.visible && Cursor.lockState != CursorLockMode.Locked) || Time.timeScale <= 0)
+            if (!Application.isFocused)
             {
-                if (_capture != null)
-                {
-                    _capture.Pause();
-                    _report = 0;
-                    if (_pauseTime == 0) _pauseTime = Time.realtimeSinceStartup;
-                    if (Time.realtimeSinceStartup - _pauseTime > 10) Stop();
-                }
-                Waiting("Paused for UI, focus or inactive camera.", paused: true);
+                PauseCapture("Waiting for the game to regain focus.");
                 return;
             }
-            _pauseTime = 0;
+            // CameraManagerRs.IsActive can throw while the camera is being created.
+            if (!CameraManager.Exist || CameraManager.Instance is not { } manager ||
+                manager.Camera is not { } cam || !cam || !cam.isActiveAndEnabled)
+            {
+                PauseCapture("Waiting for the raid camera.");
+                return;
+            }
             var data = RenderStackDataContainer.Instance;
             var renderer = manager.TryCast<CameraManagerRs>()?._renderStack?.FindRenderer(cam);
-            if (renderer == null || !data || renderer.CameraType != data.FpsCamera)
+            if (renderer == null || !data || renderer.CameraType != data.FpsCamera || renderer._context == null)
             {
-                Stop();
-                Waiting("Waiting for the first-person RenderStack camera.");
+                PauseCapture("Waiting for the first-person RenderStack camera.");
                 return;
             }
             var upscaler = renderer._upscaler;
@@ -201,20 +204,34 @@ public sealed class Plugin : BasePlugin
             var fsr = upscaler?.TryCast<Fsr3Upscaler>();
             if (Availability.UpscalerIssue(dlss != null, fsr != null) is { } upscalerIssue)
             {
-                Stop();
-                Waiting(upscalerIssue);
+                // RenderStack can drop the upscaler temporarily while replacing a camera.
+                var graphics = EFT.UI.ItemUiContext.Instance?.SettingsManager?.Graphics?.Settings;
+                if (graphics is { DLSSEnabled: false, FSR3Enabled: false })
+                {
+                    Stop();
+                    Waiting(upscalerIssue);
+                }
+                else PauseCapture("Waiting for the raid upscaler.");
                 return;
             }
-            _jitter = dlss?._jitterMath ?? fsr?._jitterMath;
             var size = renderer._context.GetInputSize();
             int w = Screen.width, h = Screen.height;
             if (size.x < 128 || size.y < 128 || size.x > w || size.y > h)
             {
-                Stop();
-                Waiting("Waiting for stable camera dimensions.");
+                PauseCapture("Waiting for stable camera dimensions.");
                 return;
             }
-            if (_capture == null || !_capture.Matches(cam,w,h,size,dlss != null,_hud.Value))
+            var format = new CaptureFormat(w, h, size.x, size.y, dlss != null, _hud.Value);
+            // A camera switch can report a temporary input size for one frame.
+            // Don't submit mismatched textures or rebuild until the change persists.
+            if (_capture != null && _capture.Format != format && _pendingFormat != format)
+            {
+                PauseCapture("Waiting for the new capture dimensions to settle.");
+                _pendingFormat = format;
+                return;
+            }
+            _pendingFormat = null;
+            if (_capture == null || _capture.Format != format)
             {
                 Stop();
                 // FSR 3 has its own reference to the depth/motion copy material.
@@ -226,11 +243,12 @@ public sealed class Plugin : BasePlugin
                 if (shader == null || !shader || !shader.isSupported)
                     throw new InvalidOperationException("EFT motion and depth copy shader unavailable.");
                 _bridge ??= new Bridge();
-                _capture = new Capture(_bridge, cam,w,h,size,dlss != null,_hud.Value,_current);
+                _capture = new Capture(_bridge, format, _current);
                 if (_debugLogging.Value)
                     Log.LogInfo($"Starting {_current} capture, {size.x}x{size.y} to {w}x{h}, separate HUD {_hud.Value}.");
                 _capture.Initialize(GetForegroundWindow(), shader);
                 _sent = 0;
+                _startupFrames = 0;
                 _report = 0;
                 _feedback.Wait(_current, "Waiting for camera frames.");
                 if (_debugLogging.Value)
@@ -239,6 +257,7 @@ public sealed class Plugin : BasePlugin
                     Log.LogInfo($"Initialized {_current} with {source}.");
                 }
             }
+            _jitter = dlss?._jitterMath ?? fsr?._jitterMath;
             var stats = _capture.Stats;
             if (stats.Failed != 0) throw new InvalidOperationException(_bridge!.Error());
             if (stats.RequireCopy != 0 && !_capture.UseBlit)
@@ -247,17 +266,20 @@ public sealed class Plugin : BasePlugin
                     Log.LogInfo("Direct display target unavailable. Switching to the Unity end-of-frame copy.");
                 _capture.UseBlit = true;
             }
-            if (_sent > 120 && (stats.Captures == 0 || stats.Originals == 0))
+            // Treat UI changes like scope changes. The unscaled frame interval
+            // and the first-person camera remain usable even at zero time scale.
+            _view = new RaidView(manager.OpticCameraManager?.Camera?.isActiveAndEnabled == true,
+                player.IsInventoryOpened || (Cursor.visible && Cursor.lockState != CursorLockMode.Locked) ||
+                Time.timeScale <= 0);
+            // A menu can cover the first camera before it has rendered anything.
+            if (!_view.Menu && _startupFrames > 120 && (stats.Captures == 0 || stats.Originals == 0))
                 throw new InvalidOperationException($"No completed camera frames ({stats}).");
             float now = Time.realtimeSinceStartup;
             _feedback.Observe(_current, stats, now);
             if (_debugLogging.Value) Report(stats, now);
-            // The optic is a second camera composited into the first-person view.
-            // Keep capturing the main camera while aiming, including the two transitions.
-            _scoped = manager.OpticCameraManager?.Camera?.isActiveAndEnabled == true;
-            _capture.Attach();
+            _capture.Attach(cam);
             _prepared = Time.frameCount;
-            State("Capturing first-person frames.");
+            State(_view.Menu ? "Capturing in-raid menu frames." : "Capturing first-person frames.");
         }
         catch (Exception ex) { Fail(ex); }
     }
@@ -296,8 +318,9 @@ public sealed class Plugin : BasePlugin
         if (_prepared != Time.frameCount || _capture == null || _mode.Value != _current) return;
         try
         {
-            _capture.EndFrame(_jitter?.JitterPixelSpace ?? Vector2.zero, _scoped, _targetFps.Value);
+            if (!_capture.EndFrame(_jitter?.JitterPixelSpace ?? Vector2.zero, _view, _targetFps.Value)) return;
             ++_sent;
+            if (!_view.Menu && _startupFrames <= 120) ++_startupFrames;
         }
         catch (Exception ex) { Fail(ex); }
     }
@@ -314,7 +337,8 @@ public sealed class Plugin : BasePlugin
     {
         var old = _capture;
         _capture = null;
-        _pauseTime = 0;
+        _pendingFormat = null;
+        _jitter = null;
         if (old == null) return;
         if (_debugLogging.Value)
             Log.LogInfo($"Closing frame generation session. {old.Stats}, scope changes {old.ScopeChanges}.");

@@ -31,7 +31,7 @@ try {
             Push-Location -LiteralPath $dir
             try {
                 & .\Presenter.exe @options | Tee-Object -FilePath $log |
-                    Select-String 'GPU:|Testing (FSR|DLSS|XeSS)|^(DLAA|DLSS Quality|DLSS Balanced) |PACING:|DXGI:|DYNAMIC:|SKIP:|FAIL|PASS: (D3D11|Dynamic)'
+                    Select-String 'GPU:|Testing (FSR|DLSS|XeSS)|^(DLAA|DLSS Quality|DLSS Balanced) |PACING:|DXGI:|DYNAMIC:|SKIP:|FAIL|PASS: (D3D11|Dynamic|same session)'
                 if ($LASTEXITCODE) { throw "Presentation test failed. See $dir\$log" }
             } finally { Pop-Location }
         }
@@ -40,7 +40,7 @@ try {
             Copy-Item -LiteralPath $amd -Destination $dir -Force
             Copy-Item -LiteralPath $nvidia -Destination "$dir\ngx" -Force
         }
-        Invoke-FrameTest 'artifacts' 'presenter-results.txt' @()
+        Invoke-FrameTest 'artifacts' 'presenter-results.txt' @('--long-gap')
         Invoke-FrameTest 'artifacts' 'pacing.txt' @('--pace')
         Invoke-FrameTest 'artifacts\pixels' 'fsr.txt' @()
         Invoke-FrameTest 'artifacts\pixels' 'nvidia.txt' @('--nvidia')
@@ -66,7 +66,10 @@ try {
                  $nvidia, (Join-Path $ngx 'NVIDIA-LICENSE.txt'), $xeLicense) + $xeRuntimes
     Copy-Item -LiteralPath $outputs -Destination $stage -Force
     Compress-Archive -LiteralPath .\artifacts\release\BepInEx -DestinationPath .\artifacts\NativeFrameGen.zip -Force
-    Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen.zip"
+    $version = [Reflection.AssemblyName]::GetAssemblyName("$stage\NativeFrameGen.dll").Version.ToString(3)
+    $package = "$PSScriptRoot\artifacts\NativeFrameGen-$version.zip"
+    Copy-Item -LiteralPath .\artifacts\NativeFrameGen.zip -Destination $package -Force
+    Write-Output "Built $package"
     # RTSS owns these per-application settings. Keep them out of the game and -Deploy.
     Compress-Archive -LiteralPath .\Compatibility\RTSS\EscapeFromTarkov.exe.cfg, .\Compatibility\RTSS\README.txt -DestinationPath .\artifacts\NativeFrameGen-RTSS.zip -Force
     Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen-RTSS.zip"
