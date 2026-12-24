@@ -98,6 +98,17 @@ DLSS upscaling can work on cards that don’t support DLSS Frame Generation. Che
 
 Magnified optics share motion and depth data with the main camera. You may see artifacts around the lens or reticle. If the **HUD** looks distorted, try turning off **Native Frame Generation → Advanced → SeparateHUD** in BepInEx Configuration Manager.
 
+#### What if I crash on spawn with RTSS or MSI Afterburner?
+
+Try the native Direct3D 12 overlay renderer in **RivaTuner Statistics Server (RTSS)**. Close Tarkov and exit RTSS. In the RTSS installation folder, back up `Profiles\EscapeFromTarkov.exe.cfg` if it exists. Create it if needed. Set the following option in the existing section, or add both lines if the section is missing.
+
+```ini
+[RendererDirect3D12]
+D3D11on12=0
+```
+
+Restart RTSS and SPT. This lets you keep MSI Afterburner and RTSS running. It passed standalone tests with XeSS 2x and RTSS 7.3.5. If it still crashes, set **Application detection level** to **None** for `EscapeFromTarkov.exe` in RTSS and restart Tarkov. This also disables RTSS frame limiting for that game.
+
 #### Can I use ReShade?
 
 Version 1.1.0 changes how the mod presents frames to avoid starting a second ReShade runtime when a raid begins. ReShade 6.8.0 and 6.9.1 passed standalone tests with FSR, DLSS and XeSS. Effects applied after the game frame is captured may be missing while frame generation is active. In-raid compatibility with individual presets and add-ons still needs testing.

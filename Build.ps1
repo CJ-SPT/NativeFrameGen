@@ -31,7 +31,7 @@ try {
             Push-Location -LiteralPath $dir
             try {
                 & .\Presenter.exe @options | Tee-Object -FilePath $log |
-                    Select-String 'GPU:|Testing (FSR|DLSS|XeSS)|^(DLAA|DLSS Quality) |PACING:|DXGI:|DYNAMIC:|SKIP:|FAIL|PASS: (D3D11|Dynamic)'
+                    Select-String 'GPU:|Testing (FSR|DLSS|XeSS)|^(DLAA|DLSS Quality|DLSS Balanced) |PACING:|DXGI:|DYNAMIC:|SKIP:|FAIL|PASS: (D3D11|Dynamic)'
                 if ($LASTEXITCODE) { throw "Presentation test failed. See $dir\$log" }
             } finally { Pop-Location }
         }
@@ -54,6 +54,7 @@ try {
         Copy-Item -LiteralPath $xeRuntimes -Destination 'artifacts' -Force
         Invoke-FrameTest 'artifacts' 'intel.txt' @('--intel')
         Invoke-FrameTest 'artifacts' 'intel-dlaa.txt' @('--dlaa',$plugins,'--intel')
+        Invoke-FrameTest 'artifacts' 'intel-balanced.txt' @('--balanced',$plugins,'--intel')
         Invoke-FrameTest 'artifacts' 'intel-pacing.txt' @('--pace','--intel')
     }
 
@@ -66,6 +67,9 @@ try {
     Copy-Item -LiteralPath $outputs -Destination $stage -Force
     Compress-Archive -LiteralPath .\artifacts\release\BepInEx -DestinationPath .\artifacts\NativeFrameGen.zip -Force
     Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen.zip"
+    # RTSS owns these per-application settings. Keep them out of the game and -Deploy.
+    Compress-Archive -LiteralPath .\Compatibility\RTSS\EscapeFromTarkov.exe.cfg, .\Compatibility\RTSS\README.txt -DestinationPath .\artifacts\NativeFrameGen-RTSS.zip -Force
+    Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen-RTSS.zip"
     if ($Deploy) {
         if (-not (Test-Path -LiteralPath (Join-Path $game 'BepInEx\plugins\sptushonka\SPTushonka.Core.dll'))) {
             throw 'Deploy only to the SPT 5 installation containing this project.'

@@ -19,8 +19,8 @@ class DlaaTest {
         int handle, width, height;
         float scaleX, scaleY, jitterX, jitterY;
     };
-    static constexpr int quality = NVSDK_NGX_PerfQuality_Value_DLAA;
-    static_assert(sizeof(Inputs) == 64 && quality == 5);
+    int quality = NVSDK_NGX_PerfQuality_Value_DLAA;
+    static_assert(sizeof(Inputs) == 64 && NVSDK_NGX_PerfQuality_Value_DLAA == 5);
     using Evaluate = void (*)(int, Inputs*);
     using Release = void (*)(int);
     HMODULE plugin{};
@@ -40,7 +40,7 @@ class DlaaTest {
 
 public:
     // 0 ready, positive unsupported, negative failure
-    int start(ID3D11Device* dev, const std::wstring& dir, int w, int h) {
+    int start(ID3D11Device* dev, const std::wstring& dir, int w, int h, bool balanced) {
         device = dev;
         if (!SetDllDirectoryW(dir.c_str())) return -1;
         plugin = LoadLibraryW((dir + L"\\DLSSImporter.dll").c_str());
@@ -63,29 +63,31 @@ public:
         if (init == 3 || init == 4) return init;
         if (init) { printf("DLSSImporter initialization error %d\n", init); return -1; }
         SetPreset(11); // EFT EDLSSPreset.K, matching the in-game test configuration.
-        puts("DLAA test using EFT preset K.");
+        if (balanced) quality = NVSDK_NGX_PerfQuality_Value_Balanced;
 
         int rw = 0, rh = 0;
         if (!GetRenderSize(w,h,NVSDK_NGX_PerfQuality_Value_MaxQuality,&rw,&rh)) return -1;
         printf("DLSS Quality %dx%d -> %dx%d\n",rw,rh,w,h);
         if (!GetRenderSize(w,h,quality,&rw,&rh)) return -1;
-        printf("DLAA %dx%d -> %dx%d\n",rw,rh,w,h);
-        if (rw != w || rh != h) return -1;
+        printf("%s %dx%d -> %dx%d using EFT preset K.\n",balanced ? "DLSS Balanced" : "DLAA",rw,rh,w,h);
+        if (!balanced && (rw != w || rh != h)) return -1;
+        if (balanced && (rw != 1114 || rh != 626))
+            puts("Using the reported 1114x626 input instead of the driver's recommendation.");
         D3D11_TEXTURE2D_DESC d{UINT(w),UINT(h),1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,
             D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS};
         return SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&output)) ? 0 : -1;
     }
 
-    bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* scene, ID3D11Texture2D* depth,
-                ID3D11Texture2D* motion, int w, int h, bool cut) {
+    bool render(ID3D11DeviceContext* ctx, ID3D11Texture2D* input, ID3D11Texture2D* scene, ID3D11Texture2D* depth,
+                ID3D11Texture2D* motion, int rw, int rh, int w, int h, bool cut) {
         if (cut || handle < 0) {
             if (handle >= 0) GetReleaseFunc()(handle);
-            handle = CreateHandle(w,h,w,h,quality);
+            handle = CreateHandle(rw,rh,w,h,quality);
             if (handle < 0) return false;
         }
         auto data = GetEvaluateData(handle);
         if (!data) return false;
-        *data = {scene,output.Get(),depth,motion,handle,w,h,-float(w),-float(h),0,0};
+        *data = {input,output.Get(),depth,motion,handle,rw,rh,-float(rw),-float(rh),0,0};
         GetEvaluateFunc()(0,data);
         if (HasFeatureFailed(handle)) return false;
         ctx->CopyResource(scene,output.Get());

@@ -64,6 +64,19 @@ In Dynamic mode, look for `Dynamic target` and the latest multiplier. The multip
 
 Start at 2x. At 90 game FPS a 180 Hz display already has room for only one extra frame per input. Additional generation costs GPU time and can increase input delay. The tests below measure synthetic output and submissions. In-raid smoothness, latency, optics, HUD quality and the live dropdown still need game testing.
 
+## RTSS and raid startup
+
+If the game crashes just after spawning with **RivaTuner Statistics Server** active, try the [optional RTSS profile](Compatibility/RTSS/README.txt). It keeps RTSS running and selects its native D3D12 overlay renderer for `EscapeFromTarkov.exe`. This change is separate from the mod installation.
+
+Close the game and exit RTSS. Copy [EscapeFromTarkov.exe.cfg](Compatibility/RTSS/EscapeFromTarkov.exe.cfg) into the RTSS **Profiles** directory. If a profile already exists, back it up and merge the setting into its `[RendererDirect3D12]` section instead of overwriting it. Restart RTSS and SPT. Other installs using the same executable name also use this profile.
+
+```ini
+[RendererDirect3D12]
+D3D11on12=0
+```
+
+With the RTSS 7.3.5 default renderer we observed a D3D11 access violation in a call from `RTSSHooks64.dll` during XeSS presentation. With the profile above, the unmodified 1.1.0 bridge completed three standalone XeSS runs on an RTX 5070 with MSI Afterburner and RTSS running. This still needs confirmation in a raid. If the crash persists, set **Application detection level** to **None** for Tarkov in RTSS and restart the game. That also disables the RTSS frame limiter for Tarkov.
+
 ## ReShade and raid startup
 
 The mod creates its own presentation surface when it receives the first eligible raid camera. Version 1.1.0 marks those buffers for copies and keeps the Direct3D 12 device alive until all session resources have been released. In standalone tests with ReShade 6.8.0 and 6.9.1, ReShade kept its main runtime and skipped the mod's secondary surface. A ReShade log warning about a missing `DXGI_USAGE_RENDER_TARGET_OUTPUT` flag is expected for this surface. Effects that ReShade applies after the mod captures the scene may be absent from the generated view.
@@ -78,7 +91,7 @@ Keep the project under `<SPT>/Development`. Use PowerShell 7.3+, a .NET 10 SDK o
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs, exercises the presenter in a hidden window and packages the ZIP. Add `-Deploy` with SPT closed to install. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs, exercises the presenter in a hidden window and packages the mod. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
 [Sdk.ps1](Sdk.ps1) caches pinned [AMD FidelityFX SDK v2.0.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.0.0) and [NVIDIA DLSS SDK 310.9.16](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689) components after checking hashes and runtime signatures. The release includes [AMD's notice](AMD-LICENSE.md) and the [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). This software contains source code provided by NVIDIA Corporation. Review the SDK distribution and attribution terms before publication.
 
@@ -95,6 +108,8 @@ This command builds both DLLs, exercises the presenter in a hidden window and pa
 - [Dynamic.h](Native/Dynamic.h) uses Unity’s unscaled frame interval, carries fractional counts across consecutive pairs and bounds each count by the GPU limit. At fractional rates between 1x and 2x, the bridge keeps NGX history current even on pairs that submit only the original. It skips evaluations during sustained bypass and resets history on re-entry. Tests cover changing multipliers, DLAA with Dynamic and frame pacing.
 - [Presenter.cpp](Tests/Presenter.cpp) tests the bound back buffer and explicit copy paths, blank inputs, resets, pause, stale callbacks, resume and teardown. A separate test build with [PixelCheck.h](Tests/PixelCheck.h) reads a scanline of each generated image. It checks a 129-pixel target within 1.5 pixels of its expected center and 6 pixels of its width. This readback is excluded from the packaged bridge.
 - [Dlaa.h](Tests/Dlaa.h) hosts the installed `DLSSImporter.dll` on the test D3D11 device and feeds its native-resolution output into the same pixel checks. This exercises the native graphics path. The in-game menu, camera transitions and visual quality still need a live raid check.
+
+The XeSS suite also runs DLSS Balanced preset K with a 1114 × 626 input and 1920 × 1080 output. For a separate visible RTSS test, copy the optional profile to RTSS's Profiles directory as `Presenter.exe.cfg` and enable the FPS display. From `artifacts`, run `./Presenter.exe --balanced "<absolute path to EscapeFromTarkov_Data\Plugins\x86_64>" --rtss --intel`. The test warms up the D3D11 host, checks that RTSS is attached, then presents both swap chains concurrently. Check for `d3d11on12.dll absent` and a final PASS. Remove the temporary test profile afterwards.
 
 The build saves pacing logs under `artifacts/` and pixel checks under `artifacts/pixels/`. NVIDIA tests skip on unsupported systems.
 

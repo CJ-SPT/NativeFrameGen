@@ -129,14 +129,16 @@ int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     const bool dynamic = argc>2 && std::wcscmp(argv[argc-2],L"--dynamic")==0;
     if (dynamic && checkDynamic()) return 1;
-    const bool visible=argc>1 && std::wcscmp(argv[1],L"--display")==0;
+    const bool rtss=argc>2 && std::wcscmp(argv[argc-2],L"--rtss")==0;
+    const bool visible=rtss || (argc>1 && std::wcscmp(argv[1],L"--display")==0);
     const bool concurrent=visible || (argc>1 && std::wcscmp(argv[1],L"--concurrent")==0);
     const bool stress=concurrent || (argc>1 && std::wcscmp(argv[1],L"--pace")==0);
     const bool nvidia=argc>1 && std::wcscmp(argv[argc-1],L"--nvidia")==0;
     const bool intel=argc>1 && std::wcscmp(argv[argc-1],L"--intel")==0;
     const bool dlaa=argc>2 && std::wcscmp(argv[1],L"--dlaa")==0;
-    const UINT w=stress?1920:2560, h=stress?1080:1440;
-    const UINT rw=dlaa?w:stress?1129:1505, rh=dlaa?h:stress?635:847;
+    const bool balanced=argc>2 && std::wcscmp(argv[1],L"--balanced")==0;
+    const UINT w=stress||balanced?1920:2560, h=stress||balanced?1080:1440;
+    const UINT rw=dlaa?w:balanced?1114:stress?1129:1505, rh=dlaa?h:balanced?626:stress?635:847;
     for (DWORD i=0;; ++i) {
         DISPLAY_DEVICEW d{sizeof(d)};
         if (!EnumDisplayDevicesW(nullptr,i,&d,0)) break;
@@ -179,6 +181,20 @@ int wmain(int argc, wchar_t** argv) {
     ComPtr<ID3D11RenderTargetView> view;
     TEST(SUCCEEDED(chain->GetBuffer(0,IID_PPV_ARGS(&back))));
     TEST(SUCCEEDED(dev->CreateRenderTargetView(back.Get(),nullptr,&view)));
+    if (rtss) {
+        // Let the overlay see a running D3D11 host before creating a D3D12 surface.
+        TEST(SetWindowPos(window,HWND_TOP,16,16,512,288,SWP_NOACTIVATE|SWP_SHOWWINDOW));
+        const float background[]{.08f,.1f,.16f,1};
+        for (int i=0; i<150; ++i) {
+            MSG msg{};
+            while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+            ctx->ClearRenderTargetView(view.Get(),background);
+            TEST(SUCCEEDED(chain->Present(0,0)));
+            Sleep(16);
+        }
+        TEST(GetModuleHandleW(L"RTSSHooks64.dll"));
+        puts("RTSS active on D3D11 host.");
+    }
     printf("Render %ux%u -> display %ux%u, gamma UNorm\n",rw,rh,w,h);
     auto make = [&](UINT x, UINT y, DXGI_FORMAT format) {
         D3D11_TEXTURE2D_DESC desc{};
@@ -194,15 +210,17 @@ int wmain(int argc, wchar_t** argv) {
     auto motion=make(rw,rh,DXGI_FORMAT_R16G16_FLOAT);
     auto scene=make(w,h,DXGI_FORMAT_R8G8B8A8_UNORM);
     TEST(color && depth && motion && scene);
+    auto input=balanced ? make(rw,rh,DXGI_FORMAT_R8G8B8A8_UNORM) : scene;
+    TEST(input);
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;
     DXGI_ADAPTER_DESC gpu{};
     TEST(SUCCEEDED(dev.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&gpu)));
     DlaaTest aa;
-    if (dlaa) {
-        if (gpu.VendorId != 0x10de) { puts("SKIP: DLAA needs NVIDIA graphics."); return 0; }
-        int result = aa.start(dev.Get(),argv[2],w,h);
-        if (result > 0) { puts("SKIP: DLAA requires compatible driver and GPU."); return 0; }
+    if (dlaa || balanced) {
+        if (gpu.VendorId != 0x10de) { puts("SKIP: DLSS importer needs NVIDIA graphics."); return 0; }
+        int result = aa.start(dev.Get(),argv[2],w,h,balanced);
+        if (result > 0) { puts("SKIP: DLSS importer requires compatible driver and GPU."); return 0; }
         TEST(!result);
     }
     int limit = 1;
@@ -306,20 +324,23 @@ int wmain(int argc, wchar_t** argv) {
                 store(frame.view, XMMatrixTranslation(-frame.position[0],0,0) * flip);
             }
             int cx = i<6 ? 368+stride*i : 960-stride*(i-6);
-            for (int y=0; y<int(h); ++y) for (int x=0; x<int(w); ++x)
-                rgba[y*w+x] = std::abs(x-cx)<=64 && std::abs(y-int(h)/2)<=64 ? 0xffe0e0e0 : 0xff181818;
+            if (!balanced) {
+                for (int y=0; y<int(h); ++y) for (int x=0; x<int(w); ++x)
+                    rgba[y*w+x] = std::abs(x-cx)<=64 && std::abs(y-int(h)/2)<=64 ? 0xffe0e0e0 : 0xff181818;
+            }
             for (UINT y=0;y<rh;++y) for (UINT x=0;x<rw;++x) {
                 bool hit=std::abs((x+.5f)*w/rw-.5f-cx)<64.5f && std::abs((y+.5f)*h/rh-.5f-h/2)<64.5f;
                 z[y*rw+x]=hit ? .1f : .003f;
+                if (balanced) rgba[y*rw+x] = hit ? 0xffe0e0e0 : 0xff181818;
                 vectors[y*rw+x]=hit ? DirectX::PackedVector::XMConvertFloatToHalf((i<6?float(stride):-float(stride))/w) : 0;
             }
             if (intel) NfgSimulation(id,0);
-            ctx->UpdateSubresource(scene.Get(),0,nullptr,rgba.data(),w*4,0);
+            ctx->UpdateSubresource(input.Get(),0,nullptr,rgba.data(),(balanced?rw:w)*4,0);
             ctx->UpdateSubresource(depth.Get(),0,nullptr,z.data(),rw*4,0);
             ctx->UpdateSubresource(motion.Get(),0,nullptr,vectors.data(),rw*4,0);
             frame.reset = i==0 || i==6;
-            if (dlaa) {
-                TEST(aa.render(ctx.Get(),scene.Get(),depth.Get(),motion.Get(),w,h,frame.reset));
+            if (dlaa || balanced) {
+                TEST(aa.render(ctx.Get(),input.Get(),scene.Get(),depth.Get(),motion.Get(),rw,rh,w,h,frame.reset));
                 ctx->OMSetRenderTargets(pass?0:1,pass?nullptr:view.GetAddressOf(),nullptr);
             }
             // Use the resolved color as the input to each frame generation backend.
@@ -332,6 +353,7 @@ int wmain(int argc, wchar_t** argv) {
             NfgRender(-id);
             stale=NfgFrameV2(id,&frame);
             NfgRender(stale);
+            if (balanced && !pass) TEST(SUCCEEDED(chain->Present(0,0)));
             for(int j=0; j<1500 && NfgStats().realPresents<=i && !NfgStats().failed; ++j) {
                 MSG msg{};
                 while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
@@ -348,6 +370,8 @@ int wmain(int argc, wchar_t** argv) {
             }
             TEST(s.visible);
             if (intel) TEST(childState(window,true));
+            if (rtss && i==11) printf("RTSS present, d3d11on12.dll %s\n",
+                GetModuleHandleW(L"d3d11on12.dll") ? "loaded" : "absent");
         }
         // A paused session must detach promptly, reject work from before the
         // pause and resume with a real frame even if no reset was requested.
@@ -363,6 +387,11 @@ int wmain(int argc, wchar_t** argv) {
         printf("PAUSE: visual detached in %.2f ms\n",std::chrono::duration<double,std::milli>(Clock::now()-pauseStart).count());
         frame.reset=0;
         frame.targetFps=0;
+        // Present unbinds a flip-model back buffer. Repopulate it as Unity does on resume.
+        if (balanced && !pass) {
+            ctx->OMSetRenderTargets(1,view.GetAddressOf(),nullptr);
+            ctx->CopyResource(back.Get(),scene.Get());
+        }
         NfgRender(-id); NfgRender(NfgFrameV2(id,&frame));
         for(int j=0; j<500 && NfgStats().realPresents==last.realPresents && !NfgStats().failed; ++j) Sleep(2);
         TEST(NfgStats().visible && NfgStats().realPresents==last.realPresents+1 &&
