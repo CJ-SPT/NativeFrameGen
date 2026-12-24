@@ -17,6 +17,8 @@
 #include "api/include/dx12/ffx_api_dx12.h"
 #include "framegeneration/include/ffx_framegeneration.h"
 #include "Nvidia.h"
+#include "Intel.h"
+#include "Dynamic.h"
 #ifdef NFG_VERIFY_PIXELS
 #include "../Tests/PixelCheck.h"
 #endif
@@ -80,12 +82,16 @@ struct Slot {
     std::array<Image,4> images;
     std::array<Batch,2> batches;
     Frame frame{};
+    UINT presentId{};
     UINT64 ticket = 0, retire = 0;
     bool busy = false;
 };
-struct Packet { int id = 0; Frame frame{}; };
+struct Packet { int id = 0; Frame frame{}; UINT presentId{}; };
 
 class Session {
+    // Destroy the device last. DXGI wrappers may drop their device proxy on
+    // the last external Release, while slots and fences still own resources.
+    ComPtr<ID3D12Device> device;
     std::array<ComPtr<ID3D11Texture2D>,4> sources;
     std::array<Slot,3> slots;
     std::array<Packet,16> pending;
@@ -104,15 +110,15 @@ class Session {
     char error[512]{};
 
     HWND window{};
-    HMONITOR lastMonitor{};
+    Clock::time_point nextRefreshCheck{};
     int refreshHz{};
+    std::atomic<int> targetFps{}, currentMultiplier{};
     UINT w{}, h{}, rw{}, rh{};
     ComPtr<ID3D11DeviceContext4> unity;
     ComPtr<ID3D11Fence> signaller;
     ComPtr<ID3D12Fence> ready, finished;
     Handle event, timer, interrupt;
     UINT64 completed = 0;
-    ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ID3D12GraphicsCommandList* commands{};
     Image output;
@@ -121,6 +127,7 @@ class Session {
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDCompositionTarget> target;
     ComPtr<IDCompositionVisual> visual;
+    Intel intel; // Declared before the proxy so the last swap-chain reference goes first.
     ComPtr<IDXGISwapChain3> swap;
     ffxCreateBackendDX12Desc backend{};
     ffxCreateContextDescFrameGeneration desc{};
@@ -130,8 +137,13 @@ class Session {
     PfnFfxDispatch dispatch{};
     UINT64 frameId = 0;
     Nvidia nvidia;
+    DynamicFrames controller;
+    int dynamicMaximum{};
     int multiplier = 2;
     bool useNvidia = false;
+    bool useIntel = false;
+    UINT simulationId{};
+    bool simulating = false, submittedFrame = true;
 #ifdef NFG_VERIFY_PIXELS
     PixelCheck pixels;
 #endif
@@ -139,10 +151,16 @@ class Session {
     void setupPresentation(IDXGIAdapter* adapter) {
         ComPtr<IDXGIFactory2> factory;
         HR(adapter->GetParent(IID_PPV_ARGS(&factory)));
+        if (useIntel) {
+            intel.create(window, factory.Get(), queue.Get(), w, h, multiplier, &swap);
+            return;
+        }
         DXGI_SWAP_CHAIN_DESC1 d{};
         d.Width = w; d.Height = h; d.Format = colorFormat;
         d.SampleDesc.Count = 1;
-        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        // We only CopyResource into these buffers. Advertising a render target
+        // also makes ReShade create a second effects runtime for this surface.
+        d.BufferUsage = DXGI_USAGE_BACK_BUFFER;
         d.BufferCount = 3;
         d.Scaling = DXGI_SCALING_STRETCH;
         d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
@@ -159,8 +177,11 @@ class Session {
 
     void show(bool value) {
         if (value == bool(visible.load())) return;
-        HR(target->SetRoot(value ? visual.Get() : nullptr));
-        HR(composition->Commit());
+        if (useIntel) intel.show(value);
+        else {
+            HR(target->SetRoot(value ? visual.Get() : nullptr));
+            HR(composition->Commit());
+        }
         visible = int(value);
     }
 
@@ -260,7 +281,7 @@ class Session {
         return varied;
     }
 
-    void interpolate(Slot& slot, bool reset, int index) {
+    void interpolate(Slot& slot, bool reset, int index, int count) {
         auto& f = slot.frame;
         auto& images = slot.images;
         auto input = [&](int i) { return ffxApiGetResourceDX12(images[i].resource.Get()); };
@@ -268,7 +289,7 @@ class Session {
         for (auto& img : images) if (img.resource) transition(img.resource.Get(), common, readState);
         transition(output.resource.Get(), common, writeState);
         if (useNvidia) {
-            if (index == 1) nvidia.prepare(f, reset);
+            if (index == 1) nvidia.prepare(f, reset, count);
             nvidia.evaluate(commands, images[0].resource.Get(), images[1].resource.Get(),
                 images[2].resource.Get(), images[3].resource.Get(), output.resource.Get(), index);
         } else {
@@ -367,6 +388,7 @@ class Session {
     // Absolute deadlines keep a burst from replacing a midpoint immediately.
     // The timer is local to this worker and never changes system timer resolution.
     Clock::time_point nextPresent{};
+    Clock::duration spacing{};
     float intervalMs{};
     bool pace() {
         auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(nextPresent - Clock::now()).count();
@@ -383,10 +405,31 @@ class Session {
     }
 
     void scheduleNext() {
-        auto spacing = std::chrono::duration_cast<Clock::duration>(
-            std::chrono::duration<double,std::milli>(intervalMs / multiplier));
         // Absorb small wakeup errors, but never try to catch up with a burst of presents.
         nextPresent = std::max(nextPresent, Clock::now() - spacing/8) + spacing;
+    }
+
+    void presentIntel(Slot& slot, bool cut) {
+        // The Intel proxy generates and paces its own frames in Present. Submit
+        // exactly one original per capture and count only reported submissions.
+        begin(slot.batches[0]);
+        intel.constants(slot.presentId, slot.frame, cut);
+        auto tag = [&](int i, xefg_swapchain_resource_type_t type) {
+            auto res = slot.images[i].resource.Get();
+            transition(res, common, readState);
+            intel.tag(slot.presentId, commands, res, type);
+            transition(res, readState, common);
+        };
+        tag(1, XEFG_SWAPCHAIN_RES_DEPTH);
+        tag(2, XEFG_SWAPCHAIN_RES_MOTION_VECTOR);
+        if (slot.images[3].resource) tag(3, XEFG_SWAPCHAIN_RES_HUDLESS_COLOR);
+        copyToBackBuffer(slot.images[0].resource.Get());
+        UINT count = intel.present(slot.presentId, swap.Get(), cut);
+        if (!count) { ++dropped; show(false); return; }
+        extra += count - 1;
+        generated += count - 1;
+        show(true);
+        ++real;
     }
 
     void process(Slot& slot, UINT64& previous) {
@@ -397,29 +440,45 @@ class Session {
         }
         bool cut = !previous || previous+1 != slot.ticket || slot.frame.reset || !visible;
         previous = slot.ticket;
+        if (useIntel) { presentIntel(slot, cut); return; }
         const float dt = std::clamp(slot.frame.dtMs, 2.f, 100.f);
-        if (cut) {
-            intervalMs = dt;
-            nextPresent = Clock::now();
+        int count = multiplier;
+        bool submitExtras = !cut;
+        float spacingMs;
+        if (dynamicMaximum) {
+            const auto plan = controller.next(dt, slot.frame.targetFps, dynamicMaximum, cut);
+            targetFps = slot.frame.targetFps;
+            currentMultiplier = plan.multiplier;
+            cut = plan.reset;
+            submitExtras = !cut && plan.multiplier > 1;
+            // NGX has no zero-intermediate evaluation. On a single 1x interval
+            // inside a fractional sequence, advance history without presenting it.
+            count = plan.evaluate ? std::max(plan.multiplier, 2) : 1;
+            spacingMs = plan.spacingMs;
+            nextPresent -= spacing;
         } else {
-            intervalMs += (dt - intervalMs)*.2f;
+            intervalMs = cut ? dt : intervalMs + (dt - intervalMs)*.2f;
+            spacingMs = intervalMs / multiplier;
         }
+        spacing = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double,std::milli>(spacingMs));
+        if (cut) nextPresent = Clock::now();
+        else if (dynamicMaximum) nextPresent += spacing;
         auto original = slot.images[0].resource.Get();
         // NGX consumes a complete sequence of 1-based evaluations per input.
         // On a cut update its history, but present only the real frame.
-        for (int index = 1; index < multiplier; ++index) {
-            interpolate(slot, cut, index);
+        for (int index = 1; index < count; ++index) {
+            interpolate(slot, cut, index, count);
 #ifdef NFG_VERIFY_PIXELS
-            if (!cut) pixels.record(device.Get(), commands, output.resource.Get(), w, h);
+            if (submitExtras) pixels.record(device.Get(), commands, output.resource.Get(), w, h);
 #endif
-            if (cut) execute();
+            if (!submitExtras) execute();
             else copyToBackBuffer(output.resource.Get());
             ++generated;
             // Protect the shared output and batch 0 allocator before reusing them.
             waitFor(finished.Get(), completed);
-            if (cut) continue;
+            if (!submitExtras) continue;
 #ifdef NFG_VERIFY_PIXELS
-            pixels.verify(index, multiplier, bool(slot.images[3].resource));
+            pixels.verify(index, count, dynamicMaximum || bool(slot.images[3].resource), real);
 #endif
             if (!pace()) return;
             present(true);
@@ -463,22 +522,34 @@ class Session {
         } catch (const std::exception& e) {
             fail(e.what());
         } catch (...) { fail("Unexpected failure in presentation worker"); }
-        target->SetRoot(nullptr);
-        composition->Commit();
+        if (useIntel) {
+            try { show(false); } catch (const std::exception& e) { fail(e.what()); }
+        } else {
+            target->SetRoot(nullptr);
+            composition->Commit();
+        }
         visible = 0;
-        try { if (completed) waitFor(finished.Get(), completed); }
+        try {
+            if (useIntel) {
+                // Include interpolation work the proxy submitted after our copy.
+                HR(queue->Signal(finished.Get(), completed+1));
+                ++completed;
+            }
+            if (completed) waitFor(finished.Get(), completed);
+        }
         catch (const std::exception& e) { fail(e.what()); }
     }
 
 public:
     int id{};
     void start(HMODULE runtime, int mode, HWND host, ID3D11Texture2D* color, ID3D11Texture2D* depth,
-               ID3D11Texture2D* motion, ID3D11Texture2D* scene) {
+               ID3D11Texture2D* motion, ID3D11Texture2D* scene, HMODULE latency) {
         DWORD process{};
         GetWindowThreadProcessId(host, &process);
-        if (mode < 1 || mode > MaxMultiplier) throw std::runtime_error("Invalid frame generation mode");
-        useNvidia = mode >= 2;
-        multiplier = useNvidia ? mode : 2;
+        if (mode < 1 || mode > DynamicDLSS) throw std::runtime_error("Invalid frame generation mode");
+        useIntel = mode >= FirstXeSS && mode <= LastXeSS;
+        useNvidia = (mode >= 2 && mode <= MaxMultiplier) || mode == DynamicDLSS;
+        multiplier = useIntel ? mode - FirstXeSS + 2 : useNvidia && mode != DynamicDLSS ? mode : 2;
         if (!color || !depth || !motion || !runtime || process != GetCurrentProcessId())
             throw std::runtime_error("Invalid game window or missing input texture");
         window = host;
@@ -535,17 +606,22 @@ public:
                 t.Width > 8192 || t.Height > 8192) throw std::runtime_error("Invalid capture dimensions");
             for (auto& slot : slots) slot.images[i].create(device.Get(), t.Width, t.Height, formats[i], dev.Get());
         }
-        output.create(device.Get(), w, h, colorFormat, nullptr);
+        if (useIntel) {
+            if (intel.initialize(runtime, latency, device.Get(), w, h, scene != nullptr) < multiplier)
+                throw std::runtime_error("Selected Intel mode is unavailable on the game's GPU");
+        } else output.create(device.Get(), w, h, colorFormat, nullptr);
         setupPresentation(adapter.Get());
 
         if (useNvidia) {
-            if (nvidia.initialize(runtime, device.Get()) < multiplier)
+            int maximum = nvidia.initialize(runtime, device.Get());
+            if (maximum < (mode == DynamicDLSS ? 3 : multiplier))
                 throw std::runtime_error("Selected NVIDIA mode is unavailable on the game's GPU");
+            if (mode == DynamicDLSS) dynamicMaximum = maximum;
             begin(slots[0].batches[0]);
-            nvidia.create(commands, w, h, rw, rh, multiplier);
+            nvidia.create(commands, w, h, rw, rh);
             execute();
             waitFor(finished.Get(), completed);
-        } else {
+        } else if (!useIntel) {
             initializeFsr(runtime);
         }
         worker = std::thread([this]{ run(); });
@@ -580,10 +656,13 @@ public:
         strncpy_s(text, capacity, error, _TRUNCATE);
     }
     Stats stats() const { return {captures, dropped, generated, real, extra, visible, failed, requireCopy}; }
-    DisplayStats display() {
-        auto current = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
-        if (current != lastMonitor) {
-            lastMonitor = current;
+    // Main thread under gate. Recheck same-monitor mode changes too, even
+    // when debug reporting is disabled.
+    int monitorHz() {
+        auto now = Clock::now();
+        if (now >= nextRefreshCheck) {
+            nextRefreshCheck = now + 1s;
+            auto current = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
             refreshHz = 0;
             MONITORINFOEXW monitor{};
             monitor.cbSize = sizeof(monitor);
@@ -593,17 +672,46 @@ public:
                 EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
                 refreshHz = static_cast<int>(mode.dmDisplayFrequency);
         }
-        return {refreshHz, observed, midpoints};
+        return refreshHz;
+    }
+
+    DisplayStats display() {
+        return {monitorHz(), observed, midpoints, targetFps, currentMultiplier};
+    }
+
+    // XeLL IDs stay with their captured textures, even when the worker drops a frame.
+    void simulation(bool begin) {
+        if (!useIntel || failed) return;
+        if (begin) {
+            intel.simulation(++simulationId, true);
+            simulating = true;
+            submittedFrame = false;
+        } else if (simulating) {
+            intel.simulation(simulationId, false);
+            simulating = false;
+        }
     }
 
     // Called by Unity's main thread. No Unity GPU commands run here.
-    void stage(int token, const Frame& frame) {
+    void stage(int token, Frame frame) {
+        if (dynamicMaximum) {
+            if (frame.targetFps <= 0) frame.targetFps = monitorHz();
+            if (frame.targetFps <= 0) frame.targetFps = 60;
+            frame.targetFps = std::min(1000, frame.targetFps);
+        }
+        if (useIntel) {
+            if (submittedFrame) simulation(true);
+            simulation(false);
+            submittedFrame = true;
+        }
         std::lock_guard guard(lock);
-        pending[token % pending.size()] = {token, frame};
+        pending[token % pending.size()] = {token, frame, simulationId};
     }
 
     void pause() {
         std::lock_guard guard(lock);
+        submittedFrame = true;
+        simulating = false;
         for (auto& p : pending) p.id = 0;
         captured = false;
         while (head) { pop()->busy = false; ++dropped; }
@@ -644,6 +752,7 @@ public:
         for (int i = 1; i < 4; ++i) if (sources[i])
             unity->CopyResource(slot.images[i].shared.Get(), sources[i].Get());
         slot.frame = packet.frame;
+        slot.presentId = packet.presentId;
         slot.ticket = ++sequence;
         HR(unity->Signal(signaller.Get(), slot.ticket));
         unity->Flush();
@@ -676,9 +785,9 @@ int nextToken() { return token = token == INT_MAX ? 1 : token + 1; }
 
 // Query once when constructing the settings list. Recheck on Unity's actual
 // adapter when starting a session, including on hybrid GPU systems.
-NFG int NfgNvidiaMax(HMODULE runtime, unsigned deviceId) {
+static int probeAdapter(unsigned vendorId, unsigned deviceId, auto probe) {
     std::lock_guard guard(gate);
-    if (live || !runtime) return 0;
+    if (live) return 0;
     try {
         ComPtr<IDXGIFactory1> factory;
         HR(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
@@ -689,37 +798,59 @@ NFG int NfgNvidiaMax(HMODULE runtime, unsigned deviceId) {
             HR(hr);
             DXGI_ADAPTER_DESC1 desc{};
             HR(adapter->GetDesc1(&desc));
-            if (desc.VendorId != 0x10de || desc.DeviceId != deviceId) continue;
+            if (desc.VendorId != vendorId || desc.DeviceId != deviceId) continue;
             ComPtr<ID3D12Device> gpu;
-            HR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&gpu)));
-            Nvidia probe;
-            return probe.initialize(runtime, gpu.Get());
+            if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&gpu)))) return 0;
+            return probe(gpu.Get());
         }
         return 0;
     } catch (const std::exception& e) { strncpy_s(startError, e.what(), _TRUNCATE); }
-    catch (...) { strcpy_s(startError, "NVIDIA capability query failed"); }
+    catch (...) { strcpy_s(startError, "GPU capability query failed"); }
     return -1;
 }
 
-NFG int NfgStartV3(HMODULE runtime, int mode, HWND window, ID3D11Texture2D* color, ID3D11Texture2D* depth,
-                 ID3D11Texture2D* motion, ID3D11Texture2D* scene) {
+NFG int NfgNvidiaMax(HMODULE runtime, unsigned deviceId) {
+    if (!runtime) return 0;
+    return probeAdapter(0x10de, deviceId, [&](ID3D12Device* gpu) {
+        Nvidia probe;
+        return probe.initialize(runtime, gpu);
+    });
+}
+
+NFG int NfgIntelMax(HMODULE runtime, HMODULE latency, unsigned vendorId, unsigned deviceId) {
+    if (!runtime || !latency) return 0;
+    return probeAdapter(vendorId, deviceId, [&](ID3D12Device* gpu) {
+        Intel probe;
+        return probe.initialize(runtime, latency, gpu, 1920, 1080, true);
+    });
+}
+
+NFG int NfgStartV4(HMODULE runtime, int mode, HWND window, ID3D11Texture2D* color, ID3D11Texture2D* depth,
+                 ID3D11Texture2D* motion, ID3D11Texture2D* scene, HMODULE latency) {
     std::lock_guard guard(gate);
     if (live) return 0;
     try {
         auto s = std::make_unique<Session>();
         s->id = nextToken();
-        s->start(runtime, mode, window, color, depth, motion, scene);
+        s->start(runtime, mode, window, color, depth, motion, scene, latency);
         live = std::move(s);
         return live->id;
     } catch (const std::exception& e) { strncpy_s(startError, e.what(), _TRUNCATE); }
     catch (...) { strcpy_s(startError, "Unexpected graphics initialization failure"); }
     return 0;
 }
-NFG int NfgFrame(int session, const Frame* frame) {
+NFG void NfgSimulation(int session, int begin) {
+    std::lock_guard guard(gate);
+    if (!live || live->id != session) return;
+    try { live->simulation(begin != 0); }
+    catch (const std::exception& e) { live->fail(e.what()); }
+}
+NFG int NfgFrameV2(int session, const Frame* frame) {
     std::lock_guard guard(gate);
     if (!live || live->id != session || !frame) return 0;
     int id = nextToken();
-    live->stage(id, *frame);
+    try { live->stage(id, *frame); }
+    catch (const std::exception& e) { live->fail(e.what()); return 0; }
     return id;
 }
 NFG void NfgPause(int session) {
@@ -741,7 +872,7 @@ NFG Stats NfgStats() {
     std::lock_guard guard(gate);
     return live ? live->stats() : Stats{};
 }
-NFG DisplayStats NfgDisplay() {
+NFG DisplayStats NfgDisplayV2() {
     std::lock_guard guard(gate);
     return live ? live->display() : DisplayStats{};
 }

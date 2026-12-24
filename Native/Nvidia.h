@@ -76,10 +76,9 @@ public:
         return 1 + int(std::clamp(extra, 1u, unsigned(MaxMultiplier - 1)));
     }
 
-    void create(ID3D12GraphicsCommandList* list, UINT w, UINT h, UINT rw, UINT rh, int multiplier) {
+    void create(ID3D12GraphicsCommandList* list, UINT w, UINT h, UINT rw, UINT rh) {
         NVSDK_NGX_DLSSG_Create_Params desc{w,h,DXGI_FORMAT_R8G8B8A8_UNORM,rw,rh,false};
         check(NGX_D3D12_CREATE_DLSSG(list, 1, 1, &feature, params, &desc), "feature creation");
-        camera.multiFrameCount = multiplier - 1;
         camera.depthInverted = true;
         camera.cameraMotionIncluded = true;
         camera.motionVectorsInvalidValue = -65504.f;
@@ -88,8 +87,10 @@ public:
         camera.cameraAspectRatio = float(w)/h;
     }
 
-    void prepare(const Frame& frame, bool reset) {
+    void prepare(const Frame& frame, bool reset, int multiplier) {
         using namespace DirectX;
+        // All 1-based evaluations of this pair must use the same count.
+        camera.multiFrameCount = multiplier - 1;
         camera.reset = reset;
         camera.cameraNear = frame.nearZ;
         camera.cameraFar = frame.farZ;

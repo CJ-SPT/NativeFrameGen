@@ -31,7 +31,7 @@ try {
             Push-Location -LiteralPath $dir
             try {
                 & .\Presenter.exe @options | Tee-Object -FilePath $log |
-                    Select-String 'GPU:|Testing (FSR|DLSS)|^(DLAA|DLSS Quality) |PACING:|DXGI:|SKIP:|FAIL|PASS: D3D11'
+                    Select-String 'GPU:|Testing (FSR|DLSS|XeSS)|^(DLAA|DLSS Quality) |PACING:|DXGI:|DYNAMIC:|SKIP:|FAIL|PASS: (D3D11|Dynamic)'
                 if ($LASTEXITCODE) { throw "Presentation test failed. See $dir\$log" }
             } finally { Pop-Location }
         }
@@ -44,10 +44,17 @@ try {
         Invoke-FrameTest 'artifacts' 'pacing.txt' @('--pace')
         Invoke-FrameTest 'artifacts\pixels' 'fsr.txt' @()
         Invoke-FrameTest 'artifacts\pixels' 'nvidia.txt' @('--nvidia')
+        Invoke-FrameTest 'artifacts\pixels' 'dynamic.txt' @('--dynamic','--nvidia')
         $plugins = Join-Path $game 'EscapeFromTarkov_Data\Plugins\x86_64'
         Invoke-FrameTest 'artifacts\pixels' 'dlaa-fsr.txt' @('--dlaa',$plugins)
         Invoke-FrameTest 'artifacts\pixels' 'dlaa-nvidia.txt' @('--dlaa',$plugins,'--nvidia')
+        Invoke-FrameTest 'artifacts\pixels' 'dlaa-dynamic.txt' @('--dlaa',$plugins,'--dynamic','--nvidia')
         Invoke-FrameTest 'artifacts' 'nvidia-pacing.txt' @('--pace','--nvidia')
+        Invoke-FrameTest 'artifacts' 'dynamic-pacing.txt' @('--pace','--dynamic','--nvidia')
+        Copy-Item -LiteralPath $xeRuntimes -Destination 'artifacts' -Force
+        Invoke-FrameTest 'artifacts' 'intel.txt' @('--intel')
+        Invoke-FrameTest 'artifacts' 'intel-dlaa.txt' @('--dlaa',$plugins,'--intel')
+        Invoke-FrameTest 'artifacts' 'intel-pacing.txt' @('--pace','--intel')
     }
 
     $relative = 'BepInEx\plugins\NativeFrameGen'
@@ -55,7 +62,7 @@ try {
     [void][IO.Directory]::CreateDirectory($stage)
     $outputs = @('.\Client\bin\Release\net10.0\NativeFrameGen.dll',
                  '.\artifacts\NativeFrameGen.Bridge.dll', $amd, '.\AMD-LICENSE.md',
-                 $nvidia, (Join-Path $ngx 'NVIDIA-LICENSE.txt'))
+                 $nvidia, (Join-Path $ngx 'NVIDIA-LICENSE.txt'), $xeLicense) + $xeRuntimes
     Copy-Item -LiteralPath $outputs -Destination $stage -Force
     Compress-Archive -LiteralPath .\artifacts\release\BepInEx -DestinationPath .\artifacts\NativeFrameGen.zip -Force
     Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen.zip"

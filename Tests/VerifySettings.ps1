@@ -10,7 +10,9 @@ foreach ($dep in 'core/BepInEx.Core.dll','core/Il2CppInterop.Runtime.dll','inter
 }
 $plugin = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Client).Path)
 $frame = $plugin.GetType('NativeFrameGen.Frame',$true)
-if ([Runtime.InteropServices.Marshal]::SizeOf([type]$frame) -ne 216 -or
+if ([Runtime.InteropServices.Marshal]::SizeOf([type]$frame) -ne 220 -or
+    [Runtime.InteropServices.Marshal]::OffsetOf($frame,'TargetFps').ToInt32() -ne 216 -or
+    [Runtime.InteropServices.Marshal]::SizeOf([type]$plugin.GetType('NativeFrameGen.DisplayStats',$true)) -ne 20 -or
     [Runtime.InteropServices.Marshal]::OffsetOf($frame,'Projection').ToInt32() -ne 152) {
     throw 'Managed frame does not match native view and projection offsets.'
 }
@@ -26,8 +28,9 @@ function Read-GenerationSelection($choices) {
     return $ctor.Invoke(@($file,$choices))
 }
 foreach ($limit in 0,2,3,4,5,6,9) {
-    $choices = $method.Invoke($null,@($limit))
-    if ($choices.Length -ne 1+[Math]::Clamp([int]$limit,1,6)) { throw "Unexpected modes for $limit" }
+    $choices = $method.Invoke($null,@($limit,0))
+    if ($choices.Length -ne 1+[Math]::Clamp([int]$limit,1,6)+[int]($limit -ge 3)) { throw "Unexpected modes for $limit" }
+    if ((10 -in [int[]]$choices) -ne ($limit -ge 3)) { throw 'Dynamic requires NVIDIA MFG.' }
     Set-Content -LiteralPath $cfg -Value '[Graphics]'
     $mode = Read-GenerationSelection $choices
     if ([int]$value.GetValue($mode) -ne 0) { throw 'Default mode must be off.' }
@@ -43,9 +46,75 @@ if ([int]$value.GetValue($mode) -ne 1) { throw 'FSR checkbox migration failed.' 
 $value.SetValue($mode,$choices[0])
 if ([int]$value.GetValue((Read-GenerationSelection $choices)) -ne 0) { throw 'Legacy setting overwrote Off.' }
 $value.SetValue($mode,$choices[6])
-$noNvidia = $method.Invoke($null,@(0))
+$noNvidia = $method.Invoke($null,@(0,0))
 if ([int]$value.GetValue((Read-GenerationSelection $noNvidia)) -ne 0) { throw 'Unavailable selection should be off.' }
 Write-Output 'PASS: frame layout, supported mode lists, config persistence, migration and unavailable GPU fallback.'
+
+$availability = $plugin.GetType('NativeFrameGen.Availability',$true)
+$value.SetValue($mode,$choices[-1])
+if ([int]$choices[-1] -ne 10 -or $availability.GetMethod('IsIntel',$static).Invoke($null,@($choices[-1])) -or
+    (Get-Content -Raw $cfg) -notmatch 'Mode = NVIDIA DLSS \(Dynamic\)') { throw 'Incorrect Dynamic backend or label.' }
+if ([int]$value.GetValue((Read-GenerationSelection $method.Invoke($null,@(2,4)))) -ne 0) {
+    throw 'Missing NVIDIA MFG must fall back to Off even when XeSS 4x is available.'
+}
+$bindTarget = $availability.GetMethod('BindTarget',$static)
+function Read-DynamicTarget {
+    $file = [BepInEx.Configuration.ConfigFile]::new([IO.Path]::GetFullPath($cfg),$false)
+    return $bindTarget.Invoke($null,(,$file))
+}
+$target = Read-DynamicTarget
+if ($target.Value -ne 0) { throw 'Dynamic must default to monitor refresh.' }
+$target.Value = 144
+if ((Read-DynamicTarget).Value -ne 144) { throw 'Lost Dynamic FPS target.' }
+$target.Value = -1
+if ($target.Value -ne 0) { throw 'Negative Dynamic target.' }
+Write-Output 'PASS: NVIDIA Dynamic routing, fallback, automatic refresh and custom FPS target.'
+
+# Intel IDs 7..9 must survive missing NVIDIA entries and changes in GPU capabilities.
+foreach ($limits in @(@(0,2),@(0,4),@(2,2),@(3,3),@(6,2),@(6,5))) {
+    $xeChoices = $method.Invoke($null,$limits)
+    $xeCount = [Math]::Min(4,[int]$limits[1])-1
+    $xeStart = 1+[Math]::Max(1,[int]$limits[0])+[int]($limits[0] -ge 3)
+    if ($xeChoices.Length -ne $xeStart+$xeCount) { throw 'Incorrect Intel mode count.' }
+    Set-Content -LiteralPath $cfg -Value '[Graphics]'
+    $xe = Read-GenerationSelection $xeChoices
+    for ($j=0; $j -lt $xeCount; $j++) {
+        $choice = $xeChoices[$xeStart+$j]
+        if ([int]$choice -ne 7+$j) { throw 'Incorrect XeSS bridge mode.' }
+        $value.SetValue($xe,$choice)
+        if ($value.GetValue((Read-GenerationSelection $xeChoices)) -ne $choice) { throw "Lost $choice." }
+        if ((Get-Content -Raw $cfg) -notmatch [regex]::Escape("Mode = Intel XeSS ($($j+2)x)")) { throw 'Incorrect XeSS label.' }
+    }
+    if ([int]$value.GetValue((Read-GenerationSelection $choices)) -ne 0) { throw 'Missing XeSS must fall back to Off.' }
+}
+Write-Output 'PASS: independent Intel and NVIDIA capability limits, dropdown mapping, saved labels and fallback.'
+
+# The 9070 XT has no NVIDIA modes, so XeSS 2x is dropdown index 2 but native mode 7.
+$amdChoices = $method.Invoke($null,@(0,2))
+$intel = $amdChoices[2]
+$ft = $plugin.GetType('NativeFrameGen.FrameFeedback',$true)
+$feedback = [Activator]::CreateInstance($ft,$true)
+$observe = $ft.GetMethod('Observe',$instance)
+$message = $ft.GetMethod('Message',$instance)
+$wait = $ft.GetMethod('Wait',$instance)
+$counts = [Activator]::CreateInstance($plugin.GetType('NativeFrameGen.Stats',$true))
+[void]$observe.Invoke($feedback,@($intel,$counts,[float]1))
+$counts.Originals = 75
+$counts.Generated = 150
+$counts.Extras = 73
+$counts.Dropped = 2
+[void]$observe.Invoke($feedback,@($intel,$counts,[float]2))
+[void]$wait.Invoke($feedback,@($intel,'Paused',$true))
+if ($message.Invoke($feedback,@($intel)) -notlike '*XeSS queued 75 original and 73 generated*2 dropped*' -or
+    $message.Invoke($feedback,@($amdChoices[1]))) { throw 'Wrong XeSS readout after pause or mode change.' }
+[void]$observe.Invoke($feedback,@($intel,$counts,[float]20))
+$counts.Originals += 60
+[void]$observe.Invoke($feedback,@($intel,$counts,[float]21))
+if ($message.Invoke($feedback,@($intel)) -notlike '*60 original and 0 generated*') { throw 'Stale output after resume.' }
+[void]$wait.Invoke($feedback,@($intel,'Missing upscaler',$false))
+[void]$wait.Invoke($feedback,@($intel,'Paused',$true))
+if ($message.Invoke($feedback,@($intel)) -ne 'Missing upscaler') { throw 'Lost the capture blocker when opening Graphics.' }
+Write-Output 'PASS: Radeon menu mapping, actual XeSS queue counts, pause, resume and diagnostic messages.'
 
 # Saving a DLAA-only edit must work even without NVIDIA frame generation.
 Set-Content -LiteralPath $cfg -Value '[Graphics]'

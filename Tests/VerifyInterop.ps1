@@ -7,6 +7,13 @@ $unity = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'Bep
 $stack = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\RenderStack.dll'))
 $plugin = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Resolve-Path -LiteralPath $Client).Path)
 try {
+    $version = $plugin.Name.Version.ToString(3)
+    $attribute = $plugin.MainModule.GetType('NativeFrameGen.Plugin').CustomAttributes.Where({
+        $_.AttributeType.FullName -eq 'BepInEx.BepInPlugin'
+    })[0]
+    if ($attribute.ConstructorArguments[2].Value -ne $version) {
+        throw "BepInEx version does not match assembly version $version."
+    }
     foreach ($type in $plugin.MainModule.GetTypeReferences()) {
         if ($type.FullName -in 'UnityEngine.HDROutputSettings','UnityEngine.ScreenCapture') {
             throw "Client references an unavailable Unity wrapper: $($type.FullName)"
@@ -22,6 +29,7 @@ try {
                   'UnityEngine.Rendering.CommandBuffer::Blit','UnityEngine.Rendering.CommandBuffer::IssuePluginEvent',
                   'UnityEngine.Rendering.CommandBuffer::SetRenderTarget',
                   'UnityEngine.Object::Instantiate','UnityEngine.Object::Destroy','UnityEngine.Object::set_hideFlags',
+                  'UnityEngine.Cursor::get_lockState','UnityEngine.Material::get_shader','UnityEngine.Material::get_passCount',
                   'RenderStackStructure.Core.CameraRenderer::SetUpscaler','RenderStackStructure.Core.DynamicRenderTarget::get_Size',
                   'RenderStackStructure.Core.FeatureContext::GetInputSize',
                   'RenderStackStructure.DLSS.DlssUpscaler::.ctor',
@@ -46,6 +54,9 @@ try {
     $count = 0
     foreach ($ref in $plugin.MainModule.GetMemberReferences()) {
         $name = "$($ref.DeclaringType.FullName)::$($ref.Name)"
+        if ($name -match '^EFT\.CameraControl\..*CameraManager.*::get_IsActive$') {
+            throw 'The manager may not have a camera yet. Check the Unity camera directly.'
+        }
         if ($name -notin $required) { continue }
         $assembly = if ($ref.DeclaringType.Scope.Name -eq 'RenderStack') { $stack } else { $unity }
         $type = $assembly.MainModule.GetType($ref.DeclaringType.FullName)

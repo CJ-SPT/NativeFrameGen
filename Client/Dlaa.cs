@@ -194,8 +194,9 @@ internal sealed class Dlaa(ConfigEntry<bool> enabled, ConfigEntry<bool> debug, M
 
     private DlaaStatus ReadFirstPerson()
     {
-        if (CameraManager._instance?.TryCast<CameraManagerRs>() is not { IsActive: true } manager ||
-            !manager.Camera || manager._renderStack?.FindRenderer(manager.Camera) is not { } camera ||
+        if (CameraManager._instance?.TryCast<CameraManagerRs>() is not { } manager ||
+            !manager.Camera || !manager.Camera.isActiveAndEnabled ||
+            manager._renderStack?.FindRenderer(manager.Camera) is not { } camera ||
             camera.CameraType != RenderStackDataContainer.Instance?.FpsCamera ||
             camera._upscaler?.TryCast<DlssUpscaler>() is not { } dlss ||
             dlss._renderer is not { IsValid: true } renderer || dlss.HighResTarget is not { } target)

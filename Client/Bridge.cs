@@ -13,6 +13,7 @@ internal struct Frame
     public float Near, Far, Fov, DeltaMs, JitterX, JitterY, ScaleX, ScaleY;
     public int Reset, Copied;
     public Matrix4x4 View, Projection;
+    public int TargetFps;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -26,17 +27,19 @@ internal struct Stats
 [StructLayout(LayoutKind.Sequential)]
 internal struct DisplayStats
 {
-    public int Hz, Observed, Midpoints;
+    public int Hz, Observed, Midpoints, TargetFps, Multiplier;
 }
 
 // Keep loaded native modules resident for the lifetime of the game. Unity may have
 // queued a render-thread callback when the managed plugin is being torn down.
 internal sealed unsafe class Bridge
 {
-    private nint _amd, _nvidia;
+    private nint _amd, _nvidia, _intel, _latency;
+    private readonly delegate* unmanaged<nint, nint, uint, uint, int> _intelMax;
+    private readonly delegate* unmanaged<int, int, void> _simulation;
     private readonly delegate* unmanaged<nint, uint, int> _nvidiaMax;
     internal readonly nint Callback;
-    private readonly delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, int> _start;
+    private readonly delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, int> _start;
     private readonly delegate* unmanaged<int, Frame*, int> _frame;
     private readonly delegate* unmanaged<int, void> _pause;
     private readonly delegate* unmanaged<void> _stop;
@@ -46,18 +49,20 @@ internal sealed unsafe class Bridge
 
     public Bridge()
     {
-        if (sizeof(Frame) != 216 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 12)
+        if (sizeof(Frame) != 220 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 20)
             throw new InvalidOperationException("Native layout mismatch.");
         string dir = Path.GetDirectoryName(typeof(Bridge).Assembly.Location)!;
         var module = NativeLibrary.Load(Path.Combine(dir, "NativeFrameGen.Bridge.dll"));
         nint Find(string name) => NativeLibrary.GetExport(module, name);
         Callback = Find("NfgRender");
-        _start = (delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, int>)Find("NfgStartV3");
+        _start = (delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, int>)Find("NfgStartV4");
+        _intelMax = (delegate* unmanaged<nint, nint, uint, uint, int>)Find("NfgIntelMax");
+        _simulation = (delegate* unmanaged<int, int, void>)Find("NfgSimulation");
         _nvidiaMax = (delegate* unmanaged<nint, uint, int>)Find("NfgNvidiaMax");
-        _frame = (delegate* unmanaged<int, Frame*, int>)Find("NfgFrame");
+        _frame = (delegate* unmanaged<int, Frame*, int>)Find("NfgFrameV2");
         _pause = (delegate* unmanaged<int, void>)Find("NfgPause");
         _stats = (delegate* unmanaged<Stats>)Find("NfgStats");
-        _display = (delegate* unmanaged<DisplayStats>)Find("NfgDisplay");
+        _display = (delegate* unmanaged<DisplayStats>)Find("NfgDisplayV2");
         _stop = (delegate* unmanaged<void>)Find("NfgStop");
         _error = (delegate* unmanaged<byte*, int, void>)Find("NfgError");
     }
@@ -80,13 +85,27 @@ internal sealed unsafe class Bridge
         return max;
     }
 
+    public int IntelMaximum(uint vendorId, uint deviceId)
+    {
+        if (_latency == 0) _latency = LoadRuntime("libxell.dll",
+            "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7");
+        if (_intel == 0) _intel = LoadRuntime("libxess_fg.dll",
+            "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27");
+        int max = _intelMax(_intel, _latency, vendorId, deviceId);
+        if (max < 0) throw new InvalidOperationException(Error());
+        return max;
+    }
+
+    public void Simulation(int session, bool begin) => _simulation(session, begin ? 1 : 0);
+
     public int Start(GenerationMode mode, nint hwnd, Texture color, Texture depth, Texture motion, Texture? scene)
     {
         if (mode == GenerationMode.FSR2x && _amd == 0) _amd = LoadRuntime("amd_fidelityfx_framegeneration_dx12.dll",
             "1429C91128D59A20120DD09B189A7E7DDFECF7E7B700D825BCE4C4C6E9C0D451");
-        int id = _start(mode == GenerationMode.FSR2x ? _amd : _nvidia, (int)mode, hwnd,
+        var runtime = mode.IsIntel() ? _intel : mode == GenerationMode.FSR2x ? _amd : _nvidia;
+        int id = _start(runtime, (int)mode, hwnd,
             color.GetNativeTexturePtr(), depth.GetNativeTexturePtr(), motion.GetNativeTexturePtr(),
-            scene?.GetNativeTexturePtr() ?? 0);
+            scene?.GetNativeTexturePtr() ?? 0, mode.IsIntel() ? _latency : 0);
         if (id == 0) throw new InvalidOperationException(Error());
         return id;
     }

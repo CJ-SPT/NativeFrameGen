@@ -3,8 +3,8 @@ using BepInEx.Configuration;
 
 namespace NativeFrameGen;
 
-// Also the ABI mode values. The dropdown is a prefix of this sequence.
-internal enum GenerationMode { Off, FSR2x, DLSS2x, DLSS3x, DLSS4x, DLSS5x, DLSS6x }
+// These are stable native IDs. The menu can omit unsupported multipliers independently.
+internal enum GenerationMode { Off, FSR2x, DLSS2x, DLSS3x, DLSS4x, DLSS5x, DLSS6x, XeSS2x, XeSS3x, XeSS4x, DLSSDynamic }
 
 // Report the first-person camera only. A checked preference alone says nothing about the render size.
 internal enum DlaaState { Waiting, Upscaling, Active, Failed }
@@ -52,12 +52,14 @@ internal sealed class ModeSetting
 {
     private readonly ConfigEntry<string> _entry;
     private readonly string[] _labels;
+    private readonly GenerationMode[] _choices;
     internal ModeSetting(ConfigFile file, GenerationMode[] choices)
     {
         var migrate = LegacyEnabled(file.ConfigFilePath);
+        _choices = choices;
         _labels = Array.ConvertAll(choices, Availability.Label);
         _entry = file.Bind("Graphics", "Mode", _labels[0],
-            new ConfigDescription("Frame generation in first-person raids. Requires FSR 3, DLSS or DLAA.",
+            new ConfigDescription("Frame generation in first-person raids. Requires FSR 3, DLSS or DLAA. Turn NVIDIA Reflex off for Intel XeSS.",
                 new AcceptableValueList<string>(_labels)));
         if (migrate) Value = GenerationMode.FSR2x;
     }
@@ -82,8 +84,8 @@ internal sealed class ModeSetting
 
     internal GenerationMode Value
     {
-        get => (GenerationMode)Math.Max(0, Array.IndexOf(_labels, _entry.Value));
-        set => _entry.Value = _labels[(int)value];
+        get => _choices[Math.Max(0, Array.IndexOf(_labels, _entry.Value))];
+        set => _entry.Value = _labels[Math.Max(0, Array.IndexOf(_choices, value))];
     }
 }
 
@@ -97,16 +99,31 @@ internal static class Availability
     internal static ConfigEntry<bool> BindDlaa(ConfigFile file) =>
         file.Bind("Graphics", "DLAA", false, DlaaDescription);
 
-    internal static GenerationMode[] Modes(int maxNvidia)
+    internal static ConfigEntry<int> BindTarget(ConfigFile file) =>
+        file.Bind("Graphics", "DynamicTargetFPS", 0,
+            new ConfigDescription("Target output FPS for NVIDIA DLSS (Dynamic). Use 0 to follow the current monitor's refresh rate. Leaves the game's FPS limit unchanged.",
+                new AcceptableValueRange<int>(0, 1000)));
+
+    internal const string ReflexIssue = "Turn NVIDIA Reflex off to use Intel XeSS Frame Generation. XeSS uses Intel Xe Low Latency.";
+
+    internal static bool IsIntel(this GenerationMode mode) =>
+        mode is >= GenerationMode.XeSS2x and <= GenerationMode.XeSS4x;
+
+    internal static GenerationMode[] Modes(int maxNvidia, int maxIntel)
     {
-        var modes = System.Enum.GetValues<GenerationMode>();
-        return modes[..(System.Math.Clamp(maxNvidia, 1, modes.Length - 1) + 1)];
+        var modes = new System.Collections.Generic.List<GenerationMode> { GenerationMode.Off, GenerationMode.FSR2x };
+        for (int n = 2; n <= Math.Min(6, maxNvidia); n++) modes.Add((GenerationMode)n);
+        if (maxNvidia >= 3) modes.Add(GenerationMode.DLSSDynamic);
+        for (int n = 2; n <= Math.Min(4, maxIntel); n++) modes.Add(GenerationMode.XeSS2x + (n - 2));
+        return modes.ToArray();
     }
 
     internal static string Label(GenerationMode mode) => mode switch
     {
         GenerationMode.Off => "Off",
         GenerationMode.FSR2x => "AMD FSR (2x)",
+        GenerationMode.DLSSDynamic => "NVIDIA DLSS (Dynamic)",
+        >= GenerationMode.XeSS2x and <= GenerationMode.XeSS4x => $"Intel XeSS ({2 + (mode - GenerationMode.XeSS2x)}x)",
         _ => $"NVIDIA DLSS ({(int)mode}x)"
     };
 

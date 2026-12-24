@@ -7,7 +7,6 @@
 class PixelCheck {
     Microsoft::WRL::ComPtr<ID3D12Resource> row;
     UINT width{};
-    unsigned checked{};
 public:
     void record(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* image, UINT w, UINT h) {
         width = w;
@@ -40,10 +39,10 @@ public:
         std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
         list->ResourceBarrier(1,&barrier);
     }
-    void verify(int index, int multiplier, bool fixedStride) {
-        const int step = checked++ / (multiplier - 1);
-        const double offset = (fixedStride ? 16.0 : 8.0 * multiplier) * (step % 5 + double(index)/multiplier);
-        const double expected = step < 5 ? 368 + offset : 960 - offset;
+    void verify(int index, int multiplier, bool fixedStride, int frame) {
+        // Dynamic can submit a different number of intermediates every pair.
+        const double offset = (fixedStride ? 16.0 : 8.0 * multiplier) * (frame % 6 - 1 + double(index)/multiplier);
+        const double expected = frame < 6 ? 368 + offset : 960 - offset;
         void* ptr{};
         if (FAILED(row->Map(0,nullptr,&ptr))) throw std::runtime_error("Pixel readback failed");
         int count = 0, sum = 0;

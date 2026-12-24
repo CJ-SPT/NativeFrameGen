@@ -15,14 +15,18 @@ using GameTask = Il2CppSystem.Threading.Tasks.Task;
 namespace NativeFrameGen;
 
 internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, ManualLogSource log,
-    bool sdr, ConfigEntry<bool> debugLogging, ConfigEntry<bool> dlaa, Dlaa? renderer) : IDisposable
+    bool sdr, ConfigEntry<bool> debugLogging, ConfigEntry<bool> dlaa, Dlaa? renderer, ConfigEntry<int> targetFps,
+    FrameFeedback feedback) : IDisposable
 {
     private const string Title = "Frame Generation";
     private const string DlaaTitle = "NVIDIA DLAA";
+    private const string DynamicDescription =
+        "The mod adjusts DLSS Multi Frame Generation to match your monitor's refresh rate. " +
+        "Set DynamicTargetFPS in BepInEx to choose a different target. The in-game FPS counter shows base FPS.";
     private const string Description =
-        "Experimental. Inserts extra frames in first-person raids. NVIDIA modes depend on GPU and driver. " +
+        "Experimental. Inserts extra frames in first-person raids. Modes depend on GPU and driver. " +
         "Requires FSR 3, DLSS or DLAA, SDR, and borderless or windowed mode. " +
-        "Stays active while scoped. Pauses in menus.";
+        "For Intel XeSS, turn NVIDIA Reflex off. Stays active while scoped. Pauses in menus.";
 
     private static GraphicsMenu? _active;
     private readonly List<(MethodInfo Target, MethodInfo Hook)> _patches = new();
@@ -140,9 +144,13 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         if (_tab == null || _row == null) return false;
         string? reason;
         bool quality = false;
+        bool reflexConflict = false;
         try
         {
             reason = BlockReason(_tab);
+            if ((_draft.Mode ?? mode.Value).IsIntel() && SystemInfo.graphicsDeviceVendorID == 0x10de &&
+                _tab._tempSettings?.NVidiaReflex is { } reflex)
+                reflexConflict = reflex.Value != ENvidiaReflexMode.Off;
             if (_dlaaRow != null && _tab._tempSettings is { } settings)
                 quality = settings.DLSSEnabled && settings.DLSSMode.Value == EDLSSMode.Quality;
             _readFailed = false;
@@ -174,7 +182,17 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
             _qualitySelected = quality;
             _displayed = (status, pending, dlaa.Value);
         }
-        string text = reason ?? Description;
+        // Keep other backends selectable while XeSS waits for Reflex to be disabled.
+        string text = reason ?? (reflexConflict ? Availability.ReflexIssue : Description);
+        if (reason == null && (_draft.Mode ?? mode.Value) == GenerationMode.DLSSDynamic)
+            text = targetFps.Value == 0 ? DynamicDescription :
+                $"The mod adjusts DLSS Multi Frame Generation to target {targetFps.Value} FPS. " +
+                "Set DynamicTargetFPS to 0 in BepInEx to follow the monitor's refresh rate.";
+        if (reason == null && !reflexConflict && (_draft.Mode ?? mode.Value) != GenerationMode.Off)
+        {
+            string output = _draft.Mode.HasValue ? "Save to apply this mode." : feedback.Message(mode.Value);
+            if (output.Length != 0) text = output + "\n" + text;
+        }
         if (_tooltipText != text)
         {
             // Disable the selectable itself so the row can still show a hover tooltip.
@@ -298,7 +316,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
     {
         // This IL2CPP wrapper unboxes both optional bounds even when empty.
         if (_row == null) return;
-        _row.DropDown.UpdateValue((int)(_draft.Mode ?? mode.Value), false,
+        _row.DropDown.UpdateValue(Math.Max(0, Array.IndexOf(choices, _draft.Mode ?? mode.Value)), false,
             new Il2CppSystem.Nullable<int>(), new Il2CppSystem.Nullable<int>(), false);
         if (_dlaaRow != null)
             _dlaaRow.Toggle.SetIsOnWithoutNotify(_qualitySelected == true && (_draft.Dlaa ?? dlaa.Value));

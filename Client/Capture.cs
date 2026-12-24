@@ -75,8 +75,20 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         }
     }
 
+    // Bracket Unity's Update/LateUpdate portion of the frame for XeLL. A newly
+    // attached camera has no previous Update, so begin its first sample here.
+    public void BeginSimulation()
+    {
+        if (_attached && mode.IsIntel()) bridge.Simulation(_session, true);
+    }
+
     public void Attach()
     {
+        if (mode.IsIntel())
+        {
+            if (!_attached) bridge.Simulation(_session, true);
+            bridge.Simulation(_session, false);
+        }
         if (_attached) return;
         _attached = true;
         camera.AddCommandBuffer(Inputs, _inputs);
@@ -94,7 +106,7 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         if (_sceneCopy != null) camera.RemoveCommandBuffer(Output, _sceneCopy);
     }
 
-    public void EndFrame(Vector2 jitter, bool scoped)
+    public void EndFrame(Vector2 jitter, bool scoped, int targetFps)
     {
         if (!_attached || !camera || !camera.isActiveAndEnabled || _lastFrame == Time.frameCount) return;
         if (!_color!.IsCreated() || !_depth!.IsCreated() || !_motion!.IsCreated() ||
@@ -110,11 +122,12 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
             Position = pos, Forward = forward, Up = t.up, Right = t.right,
             Near = camera.nearClipPlane, Far = camera.farClipPlane, Fov = fov * Mathf.Deg2Rad,
             DeltaMs = Math.Clamp(Time.unscaledDeltaTime * 1000f, 1, 100),
+            TargetFps = targetFps,
             JitterX = jitter.x, JitterY = jitter.y,
             // EFT encodes current minus previous in top-left UV coordinates.
             ScaleX = -renderSize.x, ScaleY = -renderSize.y, Reset = cut ? 1 : 0, Copied = UseBlit ? 1 : 0
         };
-        if (mode >= GenerationMode.DLSS2x)
+        if (mode != GenerationMode.FSR2x)
         {
             // Pass unjittered D3D clip space. History must advance on the worker
             // only when the corresponding textures are actually consumed.

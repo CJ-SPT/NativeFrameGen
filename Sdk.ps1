@@ -58,3 +58,35 @@ $sig = Get-AuthenticodeSignature -LiteralPath $nvidia
 if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=NVIDIA Corporation,*') {
     throw 'Could not verify the NVIDIA runtime signature.'
 }
+
+# Intel XeSS SDK 3.0.2. The bridge resolves XeSS-FG and XeLL dynamically.
+$root = 'https://raw.githubusercontent.com/intel/xess/8fe81bdbbaf00b3c1b733fd0d830c333dc84e6f0'
+$intelFiles = [ordered]@{
+    'LICENSE.txt' = '784BE42C39A4A4D03CF85D88E15E59D75828FCA773CE45B8DBFFFBD7EAF208DF'
+    'inc/xell/xell.h' = '0A65A677001EDF473156E6ED1D6CF97150FA12FF9930811BBAF4613B080C11B2'
+    'inc/xell/xell_d3d12.h' = 'E3B07F2F3ADC317416A6AAA2343AE9B56C7707A34BB0E56FBEFEA14463A76BCE'
+    'inc/xess_fg/xefg_swapchain.h' = '39F20FC1EEF0B5D3FD41E25A2C5C04734D1A2CBDCF3F3DA1C86CEFEF181CE976'
+    'inc/xess_fg/xefg_swapchain_d3d12.h' = '1AA9A1C31214AAEFB2C4CA4FD3BCE29A166C8384148466D69F679EA554CF2DBC'
+    'bin/libxell.dll' = 'D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7'
+    'bin/libxess_fg.dll' = 'EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27'
+}
+$intel = Join-Path $sdk 'intel'
+foreach ($file in $intelFiles.Keys) {
+    $dest = Join-Path $intel $file
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+    if (-not (Test-Path -LiteralPath $dest)) {
+        Invoke-WebRequest -Uri "$root/$file" -OutFile $dest -TimeoutSec 90
+    }
+    if ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -ne $intelFiles[$file]) {
+        throw "Unexpected hash for $dest. Clear the SDK cache before rebuilding."
+    }
+    if ($file -like '*.dll') {
+        $sig = Get-AuthenticodeSignature -LiteralPath $dest
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=Intel Corporation,*') {
+            throw "Could not verify Intel runtime signature for $file."
+        }
+    }
+}
+$xeRuntimes = @((Join-Path $intel 'bin\libxell.dll'), (Join-Path $intel 'bin\libxess_fg.dll'))
+$xeLicense = Join-Path $intel 'INTEL-LICENSE.txt'
+Copy-Item -LiteralPath (Join-Path $intel 'LICENSE.txt') -Destination $xeLicense -Force
