@@ -1,79 +1,61 @@
-# Static checks for the Unity members that failed in SPT 5.0 build 48982.
+# Resolve the client's references against the actual SPT, Mono and Unity binaries.
 param([Parameter(Mandatory)][string]$GameRoot,
-      [Parameter(Mandatory)][string]$Client)
+      [Parameter(Mandatory)][string]$Client,
+      [Parameter(Mandatory)][string]$GameAssembly)
 $ErrorActionPreference = 'Stop'
-[void][Reflection.Assembly]::LoadFrom((Join-Path $GameRoot 'BepInEx\core\Mono.Cecil.dll'))
-$unity = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\UnityEngine.CoreModule.dll'))
-$stack = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\RenderStack.dll'))
-$plugin = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Resolve-Path -LiteralPath $Client).Path)
+$core = Join-Path $GameRoot 'BepInEx\core'
+$managed = Join-Path $GameRoot 'EscapeFromTarkov_Data\Managed'
+[void][Reflection.Assembly]::LoadFrom("$core\Mono.Cecil.dll")
+$resolver = [Mono.Cecil.DefaultAssemblyResolver]::new()
+$resolver.AddSearchDirectory((Split-Path -Parent $GameAssembly))
+$resolver.AddSearchDirectory($managed)
+$resolver.AddSearchDirectory($core)
+$params = [Mono.Cecil.ReaderParameters]::new()
+$params.AssemblyResolver = $resolver
+$plugin = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Resolve-Path -LiteralPath $Client).Path, $params)
 try {
-    $version = $plugin.Name.Version.ToString(3)
-    $attribute = $plugin.MainModule.GetType('NativeFrameGen.Plugin').CustomAttributes.Where({
-        $_.AttributeType.FullName -eq 'BepInEx.BepInPlugin'
-    })[0]
-    if ($attribute.ConstructorArguments[2].Value -ne $version) {
-        throw "BepInEx version does not match assembly version $version."
+    $entry = $plugin.MainModule.GetType('NativeFrameGen.Plugin')
+    if ($entry.BaseType.FullName -ne 'BepInEx.BaseUnityPlugin') { throw 'Expected a BepInEx 5 plugin.' }
+    $attribute = $entry.CustomAttributes.Where({$_.AttributeType.Name -eq 'BepInPlugin'})[0]
+    $dependency = $entry.CustomAttributes.Where({$_.AttributeType.Name -eq 'BepInDependency'})[0]
+    if ($attribute.ConstructorArguments[2].Value -ne $plugin.Name.Version.ToString(3) -or
+        $dependency.ConstructorArguments[0].Value -cne 'com.SPT.core' -or
+        $dependency.ConstructorArguments[1].Value -ne '4.1.0') {
+        throw 'Incorrect plugin version or SPT dependency.'
     }
-    foreach ($type in $plugin.MainModule.GetTypeReferences()) {
-        if ($type.FullName -in 'UnityEngine.HDROutputSettings','UnityEngine.ScreenCapture') {
-            throw "Client references an unavailable Unity wrapper: $($type.FullName)"
+    foreach ($name in 'Awake','Update','LateUpdate','OnDestroy') {
+        if (!$entry.Methods.Where({$_.Name -eq $name -and !$_.IsStatic -and !$_.HasParameters}).Count) {
+            throw "Missing Unity lifecycle method $name."
         }
     }
-
-    # Restored members can compile but call unregistered internal calls at runtime.
-    # Require the precise overloads used in the capture path to be native IL2CPP members.
     $required = @('UnityEngine.Camera::get_nonJitteredProjectionMatrix','UnityEngine.Camera::get_worldToCameraMatrix',
-                  'UnityEngine.GL::GetGPUProjectionMatrix','UnityEngine.SystemInfo::get_graphicsDeviceVendorID',
-                  'UnityEngine.SystemInfo::get_graphicsDeviceID','UnityEngine.Graphics::SetRenderTarget','UnityEngine.Graphics::ExecuteCommandBuffer',
-                  'UnityEngine.QualitySettings::get_activeColorSpace','UnityEngine.GL::IssuePluginEvent',
+                  'UnityEngine.GL::GetGPUProjectionMatrix','UnityEngine.GL::IssuePluginEvent',
                   'UnityEngine.Rendering.CommandBuffer::Blit','UnityEngine.Rendering.CommandBuffer::IssuePluginEvent',
-                  'UnityEngine.Rendering.CommandBuffer::SetRenderTarget',
-                  'UnityEngine.Object::Instantiate','UnityEngine.Object::Destroy','UnityEngine.Object::set_hideFlags',
-                  'UnityEngine.Cursor::get_lockState','UnityEngine.Material::get_shader','UnityEngine.Material::get_passCount',
-                  'RenderStackStructure.Core.CameraRenderer::SetUpscaler','RenderStackStructure.Core.DynamicRenderTarget::get_Size',
-                  'RenderStackStructure.Core.FeatureContext::GetInputSize',
-                  'RenderStackStructure.DLSS.DlssUpscaler::.ctor',
-                  'RenderStackStructure.DLSS.Dlss::GetRenderSize','RenderStackStructure.DLSS.Dlss::get_IsInitialized',
-                  'RenderStackStructure.DLSS.DlssUpscaler::get_HighResTarget','RenderStackStructure.DLSS.DlssUpscaler::get_LowResTarget',
-                  'RenderStackStructure.DLSS.DlssRenderer::get_IsValid','RenderStackStructure.DLSS.DlssLib::HasFeatureFailed')
-    $native = $plugin.MainModule.GetType('NativeFrameGen.Dlaa').Fields.Where({$_.Name -eq 'Native'})[0]
-    if ($native.Constant -ne 5) { throw 'Expected the NGX DLAA quality value.' }
-    $factory = $stack.MainModule.GetType('RenderStackStructure.DLSS.DlssProfile').Methods.Where({$_.Name -eq 'Create'})[0]
-    if (!$factory.IsVirtual -or $factory.ReturnType.FullName -ne 'RenderStackStructure.IUpscaler' -or
-        $factory.Parameters.Count -ne 1 -or $factory.Parameters[0].ParameterType.FullName -ne 'RenderStackStructure.Core.FeatureContext' -or
-        !$factory.Body.Instructions.Where({$_.Operand.Name -eq 'il2cpp_runtime_invoke'}).Count) {
-        throw 'Missing the expected DLSS profile factory.'
-    }
-    $data = $stack.MainModule.GetType('RenderStackStructure.DLSS.DlssEvaluateData')
-    foreach ($pair in @{ Handle = 32; RenderWidth = 36; RenderHeight = 40 }.GetEnumerator()) {
-        if ($data.Fields.Where({$_.Name -eq $pair.Key})[0].Offset -ne $pair.Value) {
-            throw "Unexpected DLSS evaluation layout for $($pair.Key)"
-        }
-    }
+                  'UnityEngine.Rendering.CommandBuffer::SetRenderTarget','UnityEngine.Rendering.CommandBuffer::DrawMesh',
+                  'SSAAImpl::IsUsingDLSS','SSAAImpl::UsesFSR3Upscaler','SSAAPropagator::CopyDLSSResources',
+                  'UnityEngine.Rendering.PostProcessing.TemporalAntialiasing::get_jitterPixelSpace',
+                  'SSAA::Switch','DLSSWrapper::ObtainOptimalResolution','SSAAImpl::ComputeOptimalResamplingFactor')
     $seen = @{}
     $count = 0
     foreach ($ref in $plugin.MainModule.GetMemberReferences()) {
-        $name = "$($ref.DeclaringType.FullName)::$($ref.Name)"
-        if ($name -match '^EFT\.CameraControl\..*CameraManager.*::get_IsActive$') {
-            throw 'The manager may not have a camera yet. Check the Unity camera directly.'
+        $scope = $ref.DeclaringType.Scope.Name
+        if ($scope -in 'netstandard','NativeFrameGen.dll') { continue }
+        if ($scope -notin 'BepInEx','0Harmony','Comfort','Assembly-CSharp','Unity.Postprocessing.Runtime','UnityEngine.CoreModule') {
+            throw "Unexpected plugin dependency: $scope"
         }
-        if ($name -notin $required) { continue }
-        $assembly = if ($ref.DeclaringType.Scope.Name -eq 'RenderStack') { $stack } else { $unity }
-        $type = $assembly.MainModule.GetType($ref.DeclaringType.FullName)
-        $method = $type.Methods.Where({$_.FullName -eq $ref.FullName})[0]
-        if (!$method -or !$method.HasBody -or
-            !$method.Body.Instructions.Where({$_.Operand.Name -eq 'il2cpp_runtime_invoke'}).Count) {
-            throw "No native IL2CPP binding for $($ref.FullName)"
-        }
-        $seen[$name] = $true
+        if (!$ref.Resolve()) { throw "Cannot resolve $($ref.FullName) in $scope." }
+        $seen["$($ref.DeclaringType.FullName)::$($ref.Name)"] = $true
         ++$count
     }
     foreach ($name in $required) {
-        if (!$seen[$name]) { throw "Graphics method missing from client: $name" }
+        if (!$seen[$name]) { throw "Graphics member missing from client: $name" }
     }
-    Write-Output "PASS: verified $count Unity and RenderStack overloads for capture and DLAA."
+    $dlaa = $plugin.MainModule.GetType('NativeFrameGen.Dlaa')
+    if ($dlaa.Fields.Where({$_.Name -eq 'Native'})[0].Constant -ne 5) { throw 'Unexpected NVIDIA DLAA quality.' }
+    $scale = $dlaa.Fields.Where({$_.Name -eq 'UpscalePath'})[0].Constant
+    if ($scale -le 0 -or $scale -gt 0.999) { throw 'SSAAPropagator would skip native DLSS.' }
+    Write-Output "PASS: BepInEx 5 metadata and $count member references for the Mono client."
 } finally {
     $plugin.Dispose()
-    $stack.Dispose()
-    $unity.Dispose()
+    $resolver.Dispose()
 }

@@ -1,16 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading.Tasks;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using EFT.Settings.Graphics;
 using EFT.UI.Settings;
 using HarmonyLib;
 using UnityEngine;
-using UnityEngine.Events;
 using UnityEngine.Rendering;
 using Controller = EFT.UI.Settings.SettingsScreen.SettingsScreenController;
-using GameTask = Il2CppSystem.Threading.Tasks.Task;
 
 namespace NativeFrameGen;
 
@@ -31,19 +30,20 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
     private static GraphicsMenu? _active;
     private readonly List<(MethodInfo Target, MethodInfo Hook)> _patches = new();
     private Harmony? _harmony;
-    private SettingsScreen? _screen;
     private GraphicsSettingsTab? _tab;
+    private GraphicsSettingsGroup? _settings;
     private string? _tooltipText;
     private bool _readFailed;
     private SettingDropDown? _row;
-    private Il2CppSystem.Action? _unsubscribe;
-    private SettingToggle? _dlaaRow;
-    private UnityAction<bool>? _dlaaListener;
+    private Action? _unsubscribe;
+    private SettingDropDown? _dlaaRow;
+    private Action? _unsubscribeDlaa;
+    private int ModeIndex => Math.Max(0, Array.IndexOf(choices, _draft.Mode ?? mode.Value));
     private bool? _qualitySelected;
     private (DlaaStatus Status, bool Pending, bool Enabled)? _displayed;
     internal bool ObservingDlaa => _dlaaRow != null && _qualitySelected == true;
     private GraphicsEdits _draft;
-    private GameTask? _save;
+    private Task? _save;
     private GraphicsEdits _savingValue;
 
     internal void Install(Harmony harmony)
@@ -53,12 +53,12 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         _harmony = harmony;
         try
         {
-            // CreateControls is inlined on build 48982. The FSR row still has a distinct call.
             Attach(typeof(Controller.SettingsGroups), nameof(Controller.SettingsGroups.HasSameSettings), nameof(Compare));
             Attach(typeof(Controller), nameof(Controller.SaveSettings), nameof(Saved));
             Attach(typeof(Controller), nameof(Controller.ApplyOldSettings), nameof(Reverted));
             Attach(typeof(SettingsScreen), nameof(SettingsScreen.Close), nameof(Closed));
-            Attach(typeof(GraphicsSettingsTab), nameof(GraphicsSettingsTab.ShowAmdFsr3), nameof(AddRow));
+            // Build 40743 passes the newly created FSR 3 row to this method once per tab build.
+            Attach(typeof(GraphicsSettingsTab), nameof(GraphicsSettingsTab.SetUpFsr3Blocker), nameof(AddRow));
         }
         catch
         {
@@ -75,10 +75,11 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         }
     }
 
-    private static void AddRow(GraphicsSettingsTab __instance)
+    // Harmony injects the tab's protected _tempSettings field, the pending graphics group.
+    private static void AddRow(GraphicsSettingsTab __instance, SettingDropDown __0, GraphicsSettingsGroup ____tempSettings)
     {
         if (_active is not { } menu) return;
-        try { menu.Build(__instance); }
+        try { menu.Build(__instance, __0, ____tempSettings); }
         catch (Exception ex)
         {
             menu.Detach();
@@ -86,53 +87,47 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         }
     }
 
-    private void Build(GraphicsSettingsTab tab)
+    private void Build(GraphicsSettingsTab tab, SettingDropDown fsr, GraphicsSettingsGroup settings)
     {
-        var screen = tab.GetComponentInParent<SettingsScreen>(true);
-        if (!screen || !tab._dropDownTemplate || !tab._settingsContainer)
-            throw new InvalidOperationException("Graphics screen or dropdown template unavailable.");
+        if (!fsr || !tab._dropDownPrefab || !tab._otherSettingsContainer)
+            throw new InvalidOperationException("Graphics dropdown template unavailable.");
 
-        if (_screen?.Pointer != screen.Pointer) _draft = default;
-        _screen = screen;
-        if (_row && tab._createdControls.Contains(_row)) return;
+        // Reset to defaults rebuilds all tabs with the same pending settings group.
+        if (_settings != settings) _draft = default;
         Detach();
-
-        // Register with EFT's control list so the tab handles normal teardown and rebuilds.
-        var row = tab.CreateControl<SettingDropDown>(tab._dropDownTemplate, tab._settingsContainer);
+        _settings = settings;
         _tab = tab;
-        _row = row;
-        row.gameObject.name = "NativeFrameGen";
-        row.transform.SetSiblingIndex(tab._currentControlIndex++);
-        row.gameObject.SetActive(true);
-        // The plugin label is literal and has no key in the game's locale database.
-        row.Text.enabled = false;
-        row.Text.SetLabelText(Title);
-        var labels = new Il2CppSystem.Collections.Generic.List<string>();
-        foreach (var choice in choices) labels.Add(Availability.Label(choice));
-        row.DropDown.Show(labels.Cast<Il2CppSystem.Collections.Generic.IEnumerable<string>>(),
-            (Il2CppSystem.Func<int, bool>?)null);
-        if (renderer != null && tab._toggleTemplate)
-        {
-            _dlaaRow = tab.CreateControl<SettingToggle>(tab._toggleTemplate, tab._settingsContainer);
-            _dlaaRow.gameObject.name = "NativeFrameGenDLAA";
-            _dlaaRow.transform.SetSiblingIndex(tab._currentControlIndex++);
-            _dlaaRow.gameObject.SetActive(true);
-            _dlaaRow.Text.enabled = false;
-            _dlaaRow.Text.SetLabelText(DlaaTitle);
-            _dlaaListener = new Action<bool>(DlaaChanged);
-            _dlaaRow.Toggle.onValueChanged.AddListener(_dlaaListener);
-        }
+        int index = fsr.transform.GetSiblingIndex();
+        _row = CreateRow("NativeFrameGen", Title, Array.ConvertAll(choices, Availability.Label));
+        // The 4.1 graphics tab only supplies a dropdown prefab.
+        if (renderer != null)
+            _dlaaRow = CreateRow("NativeFrameGenDLAA", DlaaTitle, new[] { "Off", "On" });
         Refresh();
         UpdateAvailability();
-        _unsubscribe = row.DropDown.OnValueChanged.Subscribe(new Action<int>(Changed));
+        _unsubscribe = _row.DropDown.OnValueChanged.Subscribe(Changed);
+        if (_dlaaRow != null)
+            _unsubscribeDlaa = _dlaaRow.DropDown.OnValueChanged.Subscribe(DlaaChanged);
         if (debugLogging.Value) log.LogInfo($"Added Frame Generation to Graphics ({choices.Length} choices).");
+
+        SettingDropDown CreateRow(string name, string title, string[] labels)
+        {
+            // Register with SettingsTab so EFT closes and destroys our controls with its own.
+            var row = tab.CreateControl(tab._dropDownPrefab, tab._otherSettingsContainer);
+            row.gameObject.name = name;
+            row.transform.SetSiblingIndex(++index);
+            // Show can run before OnEnable on an inactive tab. Resolve the label first.
+            row.Text.GetTextFromObject();
+            row.Text.enabled = false;
+            row.Text.SetLabelText(title);
+            row.DropDown.Show(labels);
+            return row;
+        }
     }
 
-    private string? BlockReason(GraphicsSettingsTab tab)
+    private string? BlockReason(GraphicsSettingsGroup settings)
     {
         // Read the pending tab settings so changes and Discard take effect before Save.
-        var settings = tab._tempSettings;
-        if (settings == null || settings.DisplaySettings == null) return "Waiting for graphics settings.";
+        if (settings.DisplaySettings == null) return "Waiting for graphics settings.";
         return Availability.DisplayIssue(SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
                    SystemInfo.usesReversedZBuffer, sdr,
                    settings.DisplaySettings.Value.FullScreenMode == FullScreenMode.ExclusiveFullScreen)
@@ -141,18 +136,18 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
 
     private bool UpdateAvailability()
     {
-        if (_tab == null || _row == null) return false;
+        if (_settings == null || _row == null) return false;
         string? reason;
         bool quality = false;
         bool reflexConflict = false;
         try
         {
-            reason = BlockReason(_tab);
+            reason = BlockReason(_settings);
             if ((_draft.Mode ?? mode.Value).IsIntel() && SystemInfo.graphicsDeviceVendorID == 0x10de &&
-                _tab._tempSettings?.NVidiaReflex is { } reflex)
+                _settings.NVidiaReflex is { } reflex)
                 reflexConflict = reflex.Value != ENvidiaReflexMode.Off;
-            if (_dlaaRow != null && _tab._tempSettings is { } settings)
-                quality = settings.DLSSEnabled && settings.DLSSMode.Value == EDLSSMode.Quality;
+            if (_dlaaRow != null)
+                quality = _settings.DLSSEnabled && _settings.DLSSMode.Value == EDLSSMode.Quality;
             _readFailed = false;
         }
         catch (Exception ex)
@@ -165,8 +160,8 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         bool pending = _draft.Dlaa.HasValue;
         if (_dlaaRow != null && (_qualitySelected != quality || _displayed != (status, pending, dlaa.Value)))
         {
-            _dlaaRow.Toggle.interactable = quality;
-            _dlaaRow.Toggle.SetIsOnWithoutNotify(quality && (_draft.Dlaa ?? dlaa.Value));
+            _dlaaRow.DropDown.Interactable = quality;
+            _dlaaRow.DropDown.UpdateValue(quality && (_draft.Dlaa ?? dlaa.Value) ? 1 : 0, false);
             string suffix = !quality ? "" : pending ? " (Save to apply)" : status.State switch
             {
                 DlaaState.Active => $" ({status.Width}×{status.Height})",
@@ -175,10 +170,9 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
                 _ => dlaa.Value ? " (Waiting)" : ""
             };
             _dlaaRow.Text.SetLabelText(DlaaTitle + suffix);
-            var tooltip = SettingsTooltipData.CustomText(ESettingsOption.None, quality
-                ? $"{status.Summary}\n{Availability.DlaaDescription}" : "Set NVIDIA DLSS to Quality to use DLAA.");
-            tooltip.Title = DlaaTitle;
-            _dlaaRow.SetTooltip(tooltip, _tab._tooltip);
+            _dlaaRow.GetOrCreateTooltip().SetMessageText(quality
+                ? $"{status.Summary}\n{Availability.DlaaDescription}" : "Set NVIDIA DLSS to Quality to use DLAA.",
+                rawText: true);
             _qualitySelected = quality;
             _displayed = (status, pending, dlaa.Value);
         }
@@ -197,9 +191,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         {
             // Disable the selectable itself so the row can still show a hover tooltip.
             _row.DropDown.Interactable = reason == null;
-            var tooltip = SettingsTooltipData.CustomText(ESettingsOption.None, text);
-            tooltip.Title = Title;
-            _row.SetTooltip(tooltip, _tab._tooltip);
+            _row.GetOrCreateTooltip().SetMessageText(text, rawText: true);
             _tooltipText = text;
         }
         return reason == null;
@@ -217,12 +209,11 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
             }
             var value = choices[index];
             _draft = _draft with { Mode = value == mode.Value ? null : value };
-            if (_draft.HasChanges && _screen != null) _screen.SetSaveButtonActive(true);
         }
         catch (Exception ex) { LogError("editing the Graphics dropdown", ex); }
     }
 
-    private void DlaaChanged(bool enabled)
+    private void DlaaChanged(int index)
     {
         try
         {
@@ -232,8 +223,8 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
                 Refresh();
                 return;
             }
+            bool enabled = index == 1;
             _draft = _draft with { Dlaa = enabled == dlaa.Value ? null : enabled };
-            if (_draft.HasChanges && _screen != null) _screen.SetSaveButtonActive(true);
         }
         catch (Exception ex) { LogError("editing NVIDIA DLAA", ex); }
     }
@@ -244,18 +235,18 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         if (!__result || _active is not { } menu || !menu._draft.HasChanges) return;
         try
         {
-            if (menu._screen != null && menu._screen.ScreenController?.TempSettings?.Pointer == __instance.Pointer)
+            if (menu._settings != null && menu._settings == __instance.Graphics)
                 __result = false;
         }
         catch (Exception ex) { menu.LogError("checking for unsaved changes", ex); }
     }
 
-    private static void Saved(Controller __instance, GameTask __result)
+    private static void Saved(Controller __instance, Task __result)
     {
         if (_active is not { } menu || !menu._draft.HasChanges) return;
         try
         {
-            if (menu._screen == null || menu._screen.ScreenController?.Pointer != __instance.Pointer) return;
+            if (menu._settings == null || menu._settings != __instance.TempSettings?.Graphics) return;
             menu._savingValue = menu._draft;
             menu._save = __result;
             menu.Update();
@@ -271,7 +262,13 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         {
             try
             {
-                if (_row.isActiveAndEnabled) UpdateAvailability();
+                if (_row.isActiveAndEnabled)
+                {
+                    // Configuration Manager can change the saved mode while this tab is open.
+                    int selected = ModeIndex;
+                    if (_row.DropDown.CurrentIndex != selected) _row.DropDown.UpdateValue(selected, false);
+                    UpdateAvailability();
+                }
             }
             catch (Exception ex)
             {
@@ -283,7 +280,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         try
         {
             if (!_save.IsCompleted) return;
-            bool success = _save.IsCompletedSuccessfully;
+            bool success = _save.Status == TaskStatus.RanToCompletion;
             _save = null;
             if (!success)
             {
@@ -305,7 +302,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         if (_active is not { } menu) return;
         try
         {
-            if (menu._screen == null || menu._screen.ScreenController?.Pointer != __instance.Pointer) return;
+            if (menu._settings == null || menu._settings != __instance.TempSettings?.Graphics) return;
             menu._draft = default;
             menu.Refresh();
         }
@@ -314,18 +311,15 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
 
     private void Refresh()
     {
-        // This IL2CPP wrapper unboxes both optional bounds even when empty.
         if (_row == null) return;
-        _row.DropDown.UpdateValue(Math.Max(0, Array.IndexOf(choices, _draft.Mode ?? mode.Value)), false,
-            new Il2CppSystem.Nullable<int>(), new Il2CppSystem.Nullable<int>(), false);
+        _row.DropDown.UpdateValue(ModeIndex, false);
         if (_dlaaRow != null)
-            _dlaaRow.Toggle.SetIsOnWithoutNotify(_qualitySelected == true && (_draft.Dlaa ?? dlaa.Value));
+            _dlaaRow.DropDown.UpdateValue(_qualitySelected == true && (_draft.Dlaa ?? dlaa.Value) ? 1 : 0, false);
     }
 
     private static void Closed(SettingsScreen __instance)
     {
-        if (_active is not { } menu || menu._screen?.Pointer != __instance.Pointer) return;
-        menu._screen = null;
+        if (_active is not { } menu || menu._tab != __instance._graphicsSettingsScreen) return;
         menu._draft = default;
         menu.Detach();
     }
@@ -336,13 +330,13 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         {
             if (_dlaaRow != null)
             {
-                if (_dlaaListener != null) _dlaaRow.Toggle.onValueChanged.RemoveListener(_dlaaListener);
+                _unsubscribeDlaa?.Invoke();
                 _dlaaRow.gameObject.SetActive(false);
             }
         }
         catch (Exception ex) { LogError("detaching NVIDIA DLAA", ex); }
         _dlaaRow = null;
-        _dlaaListener = null;
+        _unsubscribeDlaa = null;
         _qualitySelected = null;
         _displayed = null;
         try
@@ -357,6 +351,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         _unsubscribe = null;
         _row = null;
         _tab = null;
+        _settings = null;
         _tooltipText = null;
         _readFailed = false;
     }
@@ -374,7 +369,6 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
             catch (Exception ex) { LogError($"unpatching {target.Name}", ex); }
         }
         _patches.Clear();
-        _screen = null;
         _save = null;
     }
 }

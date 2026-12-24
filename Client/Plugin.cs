@@ -4,24 +4,19 @@ using System.IO;
 using System.Runtime.InteropServices;
 using BepInEx;
 using BepInEx.Configuration;
-using BepInEx.Unity.IL2CPP;
-using BepInEx.Unity.IL2CPP.Utils.Collections;
 using Comfort.Common;
 using EFT;
 using EFT.CameraControl;
+using EFT.Settings;
 using HarmonyLib;
-using Il2CppInterop.Runtime.Attributes;
-using RenderStackStructure.DLSS;
-using RenderStackStructure.FSR3;
-using RenderStackStructure.TAA;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
 [BepInPlugin(Id, "Native Frame Generation", "1.1.0")]
-[BepInDependency("com.sptushonka.core", "5.0.0")]
-public sealed class Plugin : BasePlugin
+[BepInDependency("com.SPT.core", "4.1.0")]
+public sealed class Plugin : BaseUnityPlugin
 {
     private const string Id = "com.cj.nativeframegen";
     private ConfigEntry<bool> _hud = null!;
@@ -34,7 +29,6 @@ public sealed class Plugin : BasePlugin
     private Dlaa? _dlaa;
     private Bridge? _bridge;
     private Capture? _capture;
-    private JitterMath? _jitter;
     private bool _failed, _sdr, _scoped;
     private bool _reflexWarning;
     private int _prepared = -1, _sent;
@@ -47,7 +41,7 @@ public sealed class Plugin : BasePlugin
     [DllImport("user32.dll")]
     private static extern nint GetForegroundWindow();
 
-    public override void Load()
+    private void Awake()
     {
         if (Application.isBatchMode) return;
         int max = 0;
@@ -57,20 +51,20 @@ public sealed class Plugin : BasePlugin
             {
                 _bridge = new Bridge();
                 max = _bridge.NvidiaMaximum((uint)SystemInfo.graphicsDeviceID);
-                Log.LogInfo(max >= 2 ? $"NVIDIA DLSS Frame Generation available up to {max}x." :
+                Logger.LogInfo(max >= 2 ? $"NVIDIA DLSS Frame Generation available up to {max}x." :
                     "NVIDIA DLSS Frame Generation unavailable. Check driver, GPU and GPU scheduling.");
             }
         }
-        catch (Exception ex) { Log.LogWarning($"NVIDIA modes unavailable. AMD FSR remains selectable. {ex.Message}"); }
+        catch (Exception ex) { Logger.LogWarning($"NVIDIA modes unavailable. AMD FSR remains selectable. {ex.Message}"); }
         int maxIntel = 0;
         try
         {
             _bridge ??= new Bridge();
             maxIntel = _bridge.IntelMaximum((uint)SystemInfo.graphicsDeviceVendorID, (uint)SystemInfo.graphicsDeviceID);
-            Log.LogInfo(maxIntel >= 2 ? $"Intel XeSS Frame Generation available up to {maxIntel}x." :
+            Logger.LogInfo(maxIntel >= 2 ? $"Intel XeSS Frame Generation available up to {maxIntel}x." :
                 "Intel XeSS Frame Generation unavailable on this GPU or driver.");
         }
-        catch (Exception ex) { Log.LogWarning($"Intel XeSS modes unavailable. {ex.Message}"); }
+        catch (Exception ex) { Logger.LogWarning($"Intel XeSS modes unavailable. {ex.Message}"); }
         var choices = Availability.Modes(max, maxIntel);
         _mode = new ModeSetting(Config, choices);
         _targetFps = Availability.BindTarget(Config);
@@ -83,7 +77,6 @@ public sealed class Plugin : BasePlugin
             _state = null;
             _report = 0;
         };
-        // Build 48982 restores HDROutputSettings.main via an invalid IL2CPP array.
         // The Unity player declares its output mode in boot.config before the game loads.
         string boot = Path.Combine(Application.dataPath, "boot.config");
         _sdr = File.Exists(boot) && Array.Exists(File.ReadAllLines(boot),
@@ -92,14 +85,25 @@ public sealed class Plugin : BasePlugin
         bool offerDlaa = SystemInfo.graphicsDeviceVendorID == 0x10de &&
                          SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
         var harmony = new Harmony(Id);
-        if (offerDlaa) _dlaa = new Dlaa(dlaa, _debugLogging, Log);
-        _menu = new GraphicsMenu(_mode, choices, Log, _sdr, _debugLogging, dlaa, _dlaa, _targetFps, _feedback);
-        _menu.Install(harmony);
-        _dlaa?.Install(harmony);
-        var driver = AddComponent<FrameDriver>();
-        driver.Owner = this;
-        driver.StartCoroutine(driver.CaptureLoop().WrapToIl2Cpp());
-        Log.LogInfo($"Graphics menu integration ready. Frame generation mode: {_mode.Value}.");
+        if (offerDlaa)
+        {
+            try
+            {
+                var renderer = new Dlaa(dlaa, _debugLogging, Logger);
+                renderer.Install(harmony);
+                _dlaa = renderer;
+            }
+            catch (Exception ex) { Logger.LogWarning($"DLAA unavailable. {ex}"); }
+        }
+        _menu = new GraphicsMenu(_mode, choices, Logger, _sdr, _debugLogging, dlaa, _dlaa, _targetFps, _feedback);
+        try { _menu.Install(harmony); }
+        catch (Exception ex)
+        {
+            _menu = null;
+            Logger.LogWarning($"Graphics menu unavailable. Use BepInEx Configuration Manager. {ex}");
+        }
+        StartCoroutine(CaptureLoop());
+        Logger.LogInfo($"Native Frame Generation for SPT 4.1 loaded. Frame generation mode: {_mode.Value}.");
     }
 
     private void Waiting(string state, bool paused = false)
@@ -112,18 +116,19 @@ public sealed class Plugin : BasePlugin
     {
         if (!_debugLogging.Value || _state == state) return;
         _state = state;
-        Log.LogInfo(state);
+        Logger.LogInfo(state);
     }
 
-    internal void Update()
+    private void Update()
     {
         _capture?.BeginSimulation();
         _menu?.Update();
         _dlaa?.Update(_menu?.ObservingDlaa == true);
     }
 
-    internal void Prepare()
+    private void LateUpdate()
     {
+        if (_mode == null) return;
         _prepared = -1;
         try
         {
@@ -141,14 +146,13 @@ public sealed class Plugin : BasePlugin
             }
             if (_failed) return;
             if (!Singleton<GameWorld>.Instantiated || Singleton<GameWorld>.Instance is not { } world ||
-                world.TryCast<HideoutGameWorld>() != null || world.MainPlayer is not { IsYourPlayer: true } player)
+                world is HideoutGameWorld || world.MainPlayer is not { IsYourPlayer: true, FirstPersonPointOfView: true } player)
             {
                 Stop();
                 Waiting("Waiting for an active first-person raid.");
                 return;
             }
-            // CameraManagerRs.IsActive can throw while the camera is being created.
-            // Inspect the Unity camera only after the manager has assigned it.
+            // Instance creates a new manager if called before the game has one.
             if (!CameraManager.Exist || CameraManager.Instance is not { } manager || !manager.Camera)
             {
                 Stop();
@@ -164,11 +168,12 @@ public sealed class Plugin : BasePlugin
             }
             var cam = manager.Camera;
             if (_current.IsIntel() && SystemInfo.graphicsDeviceVendorID == 0x10de &&
-                EFT.UI.ItemUiContext.Instance?.SettingsManager?.Graphics?.Settings?.NVidiaReflex is { } reflex &&
+                Singleton<SettingsManager>.Instantiated &&
+                Singleton<SettingsManager>.Instance.Graphics?.Settings?.NVidiaReflex is { } reflex &&
                 reflex.Value != EFT.Settings.Graphics.ENvidiaReflexMode.Off)
             {
                 Stop();
-                if (!_reflexWarning) Log.LogWarning(Availability.ReflexIssue);
+                if (!_reflexWarning) Logger.LogWarning(Availability.ReflexIssue);
                 _reflexWarning = true;
                 Waiting(Availability.ReflexIssue);
                 return;
@@ -188,25 +193,22 @@ public sealed class Plugin : BasePlugin
                 return;
             }
             _pauseTime = 0;
-            var data = RenderStackDataContainer.Instance;
-            var renderer = manager.TryCast<CameraManagerRs>()?._renderStack?.FindRenderer(cam);
-            if (renderer == null || !data || renderer.CameraType != data.FpsCamera)
+            var ssaa = manager.SSAA;
+            var impl = manager._ssaaImpl;
+            if (!ssaa || !impl || impl.gameObject != cam.gameObject || !impl.isActiveAndEnabled)
             {
                 Stop();
-                Waiting("Waiting for the first-person RenderStack camera.");
+                Waiting("Waiting for the first-person camera's upscaler.");
                 return;
             }
-            var upscaler = renderer._upscaler;
-            var dlss = upscaler?.TryCast<DlssUpscaler>();
-            var fsr = upscaler?.TryCast<Fsr3Upscaler>();
-            if (Availability.UpscalerIssue(dlss != null, fsr != null) is { } upscalerIssue)
+            bool dlss = impl.IsUsingDLSS();
+            if (Availability.UpscalerIssue(dlss, impl.UsesFSR3Upscaler()) is { } upscalerIssue)
             {
                 Stop();
                 Waiting(upscalerIssue);
                 return;
             }
-            _jitter = dlss?._jitterMath ?? fsr?._jitterMath;
-            var size = renderer._context.GetInputSize();
+            var size = new Vector2Int(ssaa.GetInputWidth(), ssaa.GetInputHeight());
             int w = Screen.width, h = Screen.height;
             if (size.x < 128 || size.y < 128 || size.x > w || size.y > h)
             {
@@ -214,29 +216,21 @@ public sealed class Plugin : BasePlugin
                 Waiting("Waiting for stable camera dimensions.");
                 return;
             }
-            if (_capture == null || !_capture.Matches(cam,w,h,size,dlss != null,_hud.Value))
+            if (_capture == null || !_capture.Matches(cam,w,h,size,dlss,_hud.Value))
             {
                 Stop();
-                // FSR 3 has its own reference to the depth/motion copy material.
-                // Avoid depending on the availability of DLSS profiles on Radeon.
-                var material = fsr?._fsrSettings?._commonSettings?._copyDlssResources;
-                var shader = material && material!.passCount == 1 ? material.shader : null;
-                if (!shader || !shader!.isSupported)
-                    shader = data.DlssQuality?.TryCast<DlssProfile>()?.CopyShader;
-                if (shader == null || !shader || !shader.isSupported)
-                    throw new InvalidOperationException("EFT motion and depth copy shader unavailable.");
                 _bridge ??= new Bridge();
-                _capture = new Capture(_bridge, cam,w,h,size,dlss != null,_hud.Value,_current);
+                _capture = new Capture(_bridge, cam,w,h,size,dlss,_hud.Value,_current);
                 if (_debugLogging.Value)
-                    Log.LogInfo($"Starting {_current} capture, {size.x}x{size.y} to {w}x{h}, separate HUD {_hud.Value}.");
-                _capture.Initialize(GetForegroundWindow(), shader);
+                    Logger.LogInfo($"Starting {_current} capture, {size.x}x{size.y} to {w}x{h}, separate HUD {_hud.Value}.");
+                _capture.Initialize(GetForegroundWindow(), impl);
                 _sent = 0;
                 _report = 0;
                 _feedback.Wait(_current, "Waiting for camera frames.");
                 if (_debugLogging.Value)
                 {
-                    string source = dlss == null ? "FSR 3" : dlss._profile._quality == Dlaa.Native ? "DLAA" : "DLSS";
-                    Log.LogInfo($"Initialized {_current} with {source}.");
+                    string source = !dlss ? "FSR 3" : impl.DLSSQualityNext == Dlaa.Native ? "DLAA" : "DLSS";
+                    Logger.LogInfo($"Initialized {_current} with {source}.");
                 }
             }
             var stats = _capture.Stats;
@@ -244,7 +238,7 @@ public sealed class Plugin : BasePlugin
             if (stats.RequireCopy != 0 && !_capture.UseBlit)
             {
                 if (_debugLogging.Value)
-                    Log.LogInfo("Direct display target unavailable. Switching to the Unity end-of-frame copy.");
+                    Logger.LogInfo("Direct display target unavailable. Switching to the Unity end-of-frame copy.");
                 _capture.UseBlit = true;
             }
             if (_sent > 120 && (stats.Captures == 0 || stats.Originals == 0))
@@ -280,7 +274,7 @@ public sealed class Plugin : BasePlugin
             string refresh = display.Hz > 0 ? $"{display.Hz} Hz" : "unknown refresh";
             if (_current == GenerationMode.DLSSDynamic && display.TargetFps > 0)
                 refresh += $", Dynamic target {display.TargetFps} FPS, latest {display.Multiplier}x";
-            Log.LogInfo($"Last {seconds:F1}s on {refresh}: {input:F1} game frames/s, {real+extra:F1} submitted/s " +
+            Logger.LogInfo($"Last {seconds:F1}s on {refresh}: {input:F1} game frames/s, {real+extra:F1} submitted/s " +
                 $"({real:F1} real + {extra:F1} generated), {stats.Dropped - _previous.Dropped} dropped, {samples}. " +
                 $"Session: {stats}, scope changes {_capture!.ScopeChanges}.");
         }
@@ -291,12 +285,12 @@ public sealed class Plugin : BasePlugin
         _report = now + (first ? 1 : 5);
     }
 
-    internal void EndFrame()
+    private void EndFrame()
     {
         if (_prepared != Time.frameCount || _capture == null || _mode.Value != _current) return;
         try
         {
-            _capture.EndFrame(_jitter?.JitterPixelSpace ?? Vector2.zero, _scoped, _targetFps.Value);
+            _capture.EndFrame(_scoped, _targetFps.Value);
             ++_sent;
         }
         catch (Exception ex) { Fail(ex); }
@@ -306,7 +300,7 @@ public sealed class Plugin : BasePlugin
     {
         _failed = true;
         _feedback.Wait(_current, $"Capture suspended. {ex.Message.Split('\n')[0]} Switch off and on to retry.");
-        Log.LogError($"Frame generation suspended. Switch off and on to retry. {ex}");
+        Logger.LogError($"Frame generation suspended. Switch off and on to retry. {ex}");
         Stop();
     }
 
@@ -317,12 +311,24 @@ public sealed class Plugin : BasePlugin
         _pauseTime = 0;
         if (old == null) return;
         if (_debugLogging.Value)
-            Log.LogInfo($"Closing frame generation session. {old.Stats}, scope changes {old.ScopeChanges}.");
+            Logger.LogInfo($"Closing frame generation session. {old.Stats}, scope changes {old.ScopeChanges}.");
         try { old.Dispose(); }
-        catch (Exception ex) { Log.LogError(ex); }
+        catch (Exception ex) { Logger.LogError(ex); }
     }
 
-    internal void Shutdown()
+    private IEnumerator CaptureLoop()
+    {
+        var wait = new WaitForEndOfFrame();
+        while (true)
+        {
+            yield return wait;
+            EndFrame();
+        }
+    }
+
+    private void OnApplicationQuit() => OnDestroy();
+
+    private void OnDestroy()
     {
         Stop();
         _menu?.Dispose();
@@ -330,23 +336,4 @@ public sealed class Plugin : BasePlugin
         _dlaa?.Dispose();
         _dlaa = null;
     }
-}
-
-public sealed class FrameDriver(IntPtr pointer) : MonoBehaviour(pointer)
-{
-    internal Plugin? Owner;
-    private void Update() => Owner?.Update();
-    private void LateUpdate() => Owner?.Prepare();
-    [HideFromIl2Cpp]
-    internal IEnumerator CaptureLoop()
-    {
-        var wait = new WaitForEndOfFrame();
-        while (Owner != null)
-        {
-            yield return wait;
-            Owner?.EndFrame();
-        }
-    }
-    private void OnApplicationQuit() => OnDestroy();
-    private void OnDestroy() { Owner?.Shutdown(); Owner = null; }
 }

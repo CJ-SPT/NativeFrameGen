@@ -1,13 +1,16 @@
 param([Parameter(Mandatory)][string]$GameRoot,
-      [Parameter(Mandatory)][string]$Client)
+      [Parameter(Mandatory)][string]$Client,
+      [Parameter(Mandatory)][string]$GameAssembly)
 $ErrorActionPreference = 'Stop'
-if ([Environment]::Version.Major -lt 10) {
-    Write-Output 'SKIP: loading the managed settings test requires PowerShell on .NET 10 or later.'
-    return
+$managed = Join-Path $GameRoot 'EscapeFromTarkov_Data\Managed'
+foreach ($name in 'UnityEngine.CoreModule','UnityEngine','UnityEngine.UI','UnityEngine.UIModule','Comfort','Comfort.Unity',
+                  'Sirenix.Serialization','Sirenix.Utilities','Unity.TextMeshPro','Unity.Postprocessing.Runtime') {
+    [void][Reflection.Assembly]::LoadFrom("$managed\$name.dll")
 }
-foreach ($dep in 'core/BepInEx.Core.dll','core/Il2CppInterop.Runtime.dll','interop/Il2Cppmscorlib.dll','interop/UnityEngine.CoreModule.dll') {
-    [void][Reflection.Assembly]::LoadFrom((Join-Path $GameRoot "BepInEx/$dep"))
+foreach ($name in 'BepInEx','0Harmony') {
+    [void][Reflection.Assembly]::LoadFrom((Join-Path $GameRoot "BepInEx\core\$name.dll"))
 }
+$asm = [Reflection.Assembly]::LoadFrom($GameAssembly)
 $plugin = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Client).Path)
 $frame = $plugin.GetType('NativeFrameGen.Frame',$true)
 if ([Runtime.InteropServices.Marshal]::SizeOf([type]$frame) -ne 220 -or
@@ -155,3 +158,68 @@ Test-DlaaReadout 'Failed' @($true,$true,1707,960,1707,960,2560,1440)
 Test-DlaaReadout 'Failed' @($true,$true,2560,1440,1707,960,2560,1440)
 Test-DlaaReadout 'Active' @($true,$true,2560,1440,2560,1440,2560,1440)
 Write-Output 'PASS: DLAA readout requires an evaluated native profile and matching camera, DLSS and output dimensions.'
+
+# Exercise the graphics callbacks with SPT settings objects, without a Unity scene.
+$static = [Reflection.BindingFlags]'Static,NonPublic'
+$instance = [Reflection.BindingFlags]'Instance,NonPublic,Public'
+$menu = $plugin.GetType('NativeFrameGen.GraphicsMenu',$true)
+$av = $plugin.GetType('NativeFrameGen.Availability',$true)
+$type = $plugin.GetType('NativeFrameGen.ModeSetting',$true)
+$cfg = Join-Path $PSScriptRoot '../artifacts/menu-test.cfg'
+Set-Content -LiteralPath $cfg -Value '[Graphics]'
+$file = [BepInEx.Configuration.ConfigFile]::new($cfg,$false)
+$choices = $av.GetMethod('Modes',$static).Invoke($null,@(0,0))
+$mode = $type.GetConstructors($instance)[0].Invoke(@($file,$choices))
+$enabled = $av.GetMethod('BindDlaa',$static).Invoke($null,(,$file))
+$state = $menu.GetConstructors($instance)[0].Invoke(@($mode,$choices,[BepInEx.Logging.ManualLogSource]::new("GraphicsMenu tests"),$true,$null,$enabled,$null,$null,$null))
+$menu.GetField('_active',$static).SetValue($null,$state)
+$controllerType = $asm.GetType('EFT.UI.Settings.SettingsScreen+SettingsScreenController',$true)
+$groupType = $controllerType.GetNestedType('SettingsGroups')
+$graphicsType = $asm.GetType('EFT.Settings.Graphics.GraphicsSettingsGroup',$true)
+$tab = $asm.GetType('EFT.UI.Settings.GraphicsSettingsTab',$true)
+$anchor = $tab.GetMethod('SetUpFsr3Blocker')
+$field = $menu.GetMethod('AddRow',$static).GetParameters()[2]
+if (!$anchor -or $tab.GetField($field.Name.Substring(3),$instance).FieldType -ne $field.ParameterType) {throw 'Missing anchor or field mismatch'}
+Write-Output 'PASS: anchor and protected field binding'
+$group = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($groupType)
+$other = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($groupType)
+$ctrl = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($controllerType)
+$graphics = [Runtime.CompilerServices.RuntimeHelpers]::GetUninitializedObject($graphicsType)
+$group.Graphics = $graphics
+$ctrl.TempSettings = $group
+$menu.GetField('_settings',$instance).SetValue($state,$graphics)
+$draft = $menu.GetField('_draft',$instance)
+$edit = $draft.FieldType.GetConstructors()[0].Invoke(@($choices[1],$true))
+$draft.SetValue($state,$edit)
+$ours = @($group,$true)
+$theirs = @($other,$true)
+$menu.GetMethod('Compare',$static).Invoke($null,$ours)
+$menu.GetMethod('Compare',$static).Invoke($null,$theirs)
+if ($ours[1] -or !$theirs[1]) { throw 'Dirty flag mismatch' }
+Write-Output 'PASS: dirty flag isolated to active settings group'
+$menu.GetMethod('Reverted',$static).Invoke($null,(,$ctrl))
+if ($draft.GetValue($state).Mode -ne $null -or $enabled.Value) { throw 'Revert committed settings' }
+Write-Output 'PASS: discard clears draft'
+$draft.SetValue($state,$edit)
+$save = [Threading.Tasks.TaskCompletionSource[bool]]::new()
+$menu.GetMethod('Saved',$static).Invoke($null,@($ctrl,$save.Task))
+if ($enabled.Value) { throw 'Saved before task completed' }
+$menu.GetField('_settings',$instance).SetValue($state,$null)
+$draft.SetValue($state,[Activator]::CreateInstance($draft.FieldType))
+$save.SetResult($true)
+$menu.GetMethod('Update',$instance).Invoke($state,@())
+if (!$enabled.Value -or $type.GetProperty('Value',$instance).GetValue($mode) -ne $choices[1]) { throw 'Save lost after close' }
+Write-Output 'PASS: successful save after screen close'
+
+$menu.GetField('_settings',$instance).SetValue($state,$graphics)
+$off = $draft.FieldType.GetConstructors()[0].Invoke(@($choices[0],$false))
+foreach ($outcome in 'Cancellation','Exception') {
+    $draft.SetValue($state,$off)
+    $save = [Threading.Tasks.TaskCompletionSource[bool]]::new()
+    $menu.GetMethod('Saved',$static).Invoke($null,@($ctrl,$save.Task))
+    if ($outcome -eq 'Cancellation') { $save.SetCanceled() }
+    else { $save.SetException([InvalidOperationException]::new('simulated failure')) }
+    $menu.GetMethod('Update',$instance).Invoke($state,@())
+    if (!$enabled.Value -or $type.GetProperty('Value',$instance).GetValue($mode) -ne $choices[1]) { throw 'Unsuccessful save modified settings' }
+    Write-Output "PASS: $outcome on save preserves settings"
+}

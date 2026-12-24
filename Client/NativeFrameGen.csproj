@@ -1,12 +1,17 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
     <Version>1.1.0</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <GameRoot Condition="'$(GameRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\'))</GameRoot>
+    <Managed>$(GameRoot)\EscapeFromTarkov_Data\Managed</Managed>
+    <GameAssembly Condition="'$(GameAssembly)' == '' and !Exists('$(Managed)\Assembly-CSharp.dll.spt-bak') and Exists('..\artifacts\refs\Assembly-CSharp.dll')">..\artifacts\refs\Assembly-CSharp.dll</GameAssembly>
+    <GameAssembly Condition="'$(GameAssembly)' == ''">$(Managed)\Assembly-CSharp.dll</GameAssembly>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="$(GameRoot)\BepInEx\core\*.dll;$(GameRoot)\BepInEx\interop\*.dll" Exclude="$(GameRoot)\BepInEx\core\dobby.dll" Private="false" />
+    <Reference Include="$(GameRoot)\BepInEx\core\BepInEx.dll;$(GameRoot)\BepInEx\core\0Harmony.dll" Private="false" />
+    <Reference Include="$(GameAssembly);$(Managed)\UnityEngine*.dll;$(Managed)\Unity.TextMeshPro.dll;$(Managed)\Unity.Postprocessing.Runtime.dll;$(Managed)\Comfort*.dll;$(Managed)\Sirenix.Serialization.dll;$(Managed)\Assembly-CSharp-firstpass.dll" Private="false" />
   </ItemGroup>
 </Project>

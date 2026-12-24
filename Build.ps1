@@ -10,8 +10,19 @@ if (-not $vs) { throw 'Install Visual Studio C++ x64 tools.' }
 & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    $core = Join-Path $game 'BepInEx\plugins\spt\spt-core.dll'
+    if (!(Test-Path -LiteralPath $core) -or (Get-Item -LiteralPath $core).VersionInfo.FileVersion -notlike '4.1.*') {
+        throw 'Build and deploy from the Development folder of an SPT 4.1.x installation.'
+    }
+    $assembly = Join-Path $game 'EscapeFromTarkov_Data\Managed\Assembly-CSharp.dll'
+    if ((Get-FileHash -LiteralPath $assembly).Hash -eq '43A539F5AD00FCCD87EE54A084D8DBE1C5F63D12F8D855C8A392D68B3A1DEAF9') {
+        Write-Output 'Preparing a private SPT reference from the launcher patch for build 40743.'
+        dotnet run --file .\PrepareReference.cs -- $game
+        if ($LASTEXITCODE) { throw 'Could not prepare the SPT reference. Run the SPT launcher once and rebuild.' }
+        $assembly = (Resolve-Path .\artifacts\refs\Assembly-CSharp.dll).Path
+    }
     . .\Sdk.ps1
-    dotnet build .\NativeFrameGen.sln -c Release --nologo
+    dotnet build .\NativeFrameGen.sln -c Release --nologo "-p:GameAssembly=$assembly"
     if ($LASTEXITCODE) { throw 'Managed plugin build failed.' }
     function Build-FrameBridge([string]$dir, [switch]$VerifyPixels) {
         [void][IO.Directory]::CreateDirectory($dir)
@@ -21,8 +32,10 @@ try {
     }
     Build-FrameBridge 'artifacts'
     if ($Test) {
-        & .\Tests\VerifyInterop.ps1 -GameRoot $game -Client .\Client\bin\Release\net10.0\NativeFrameGen.dll
-        & .\Tests\VerifySettings.ps1 -GameRoot $game -Client .\Client\bin\Release\net10.0\NativeFrameGen.dll
+        $client = '.\Client\bin\Release\netstandard2.1\NativeFrameGen.dll'
+        & .\Tests\VerifyInterop.ps1 -GameRoot $game -Client $client -GameAssembly $assembly
+        & .\Tests\VerifySettings.ps1 -GameRoot $game -Client $client -GameAssembly $assembly
+        & .\Tests\VerifyBridge.ps1 -GameRoot $game -Client $client -GameAssembly $assembly
         & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /DNFG_CLIENT /Iartifacts\sdk Tests\Presenter.cpp /Foartifacts\Presenter.obj /link d3d11.lib user32.lib artifacts\NativeFrameGen.Bridge.lib /out:artifacts\Presenter.exe
         if ($LASTEXITCODE) { throw 'Presenter test build failed.' }
         Build-FrameBridge 'artifacts\pixels' -VerifyPixels
@@ -61,20 +74,20 @@ try {
     $relative = 'BepInEx\plugins\NativeFrameGen'
     $stage = Join-Path $PSScriptRoot 'artifacts\release' $relative
     [void][IO.Directory]::CreateDirectory($stage)
-    $outputs = @('.\Client\bin\Release\net10.0\NativeFrameGen.dll',
+    $outputs = @('.\Client\bin\Release\netstandard2.1\NativeFrameGen.dll',
                  '.\artifacts\NativeFrameGen.Bridge.dll', $amd, '.\AMD-LICENSE.md',
                  $nvidia, (Join-Path $ngx 'NVIDIA-LICENSE.txt'), $xeLicense) + $xeRuntimes
     Copy-Item -LiteralPath $outputs -Destination $stage -Force
-    Compress-Archive -LiteralPath .\artifacts\release\BepInEx -DestinationPath .\artifacts\NativeFrameGen.zip -Force
-    Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen.zip"
+    Compress-Archive -LiteralPath .\artifacts\release\BepInEx -DestinationPath .\artifacts\NativeFrameGen-SPT-4.1.x.zip -Force
+    Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen-SPT-4.1.x.zip"
     # RTSS owns these per-application settings. Keep them out of the game and -Deploy.
     Compress-Archive -LiteralPath .\Compatibility\RTSS\EscapeFromTarkov.exe.cfg, .\Compatibility\RTSS\README.txt -DestinationPath .\artifacts\NativeFrameGen-RTSS.zip -Force
     Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen-RTSS.zip"
     if ($Deploy) {
-        if (-not (Test-Path -LiteralPath (Join-Path $game 'BepInEx\plugins\sptushonka\SPTushonka.Core.dll'))) {
-            throw 'Deploy only to the SPT 5 installation containing this project.'
+        $exe = Join-Path $game 'EscapeFromTarkov.exe'
+        if (Get-Process EscapeFromTarkov -ErrorAction SilentlyContinue | Where-Object { !$_.Path -or $_.Path -eq $exe }) {
+            throw 'Close the 4.1.x game before deploying.'
         }
-        if (Get-Process EscapeFromTarkov -ErrorAction SilentlyContinue) { throw 'Close the game before deploying.' }
         $dest = Join-Path $game $relative
         [void][IO.Directory]::CreateDirectory($dest)
         Copy-Item -LiteralPath $outputs -Destination $dest -Force

@@ -74,10 +74,11 @@ internal sealed class ModeSetting
             string line = raw.Trim();
             if (line.StartsWith('[')) inGraphics = line == "[Graphics]";
             if (!inGraphics || line.StartsWith('#')) continue;
-            var pair = line.Split('=', 2, StringSplitOptions.TrimEntries);
+            var pair = line.Split('=', 2);
             if (pair.Length != 2) continue;
-            if (pair[0] == "Mode") return false;
-            if (pair[0] == "Enabled") bool.TryParse(pair[1], out enabled);
+            string key = pair[0].Trim();
+            if (key == "Mode") return false;
+            if (key == "Enabled") bool.TryParse(pair[1], out enabled);
         }
         return enabled;
     }

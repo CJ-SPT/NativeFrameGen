@@ -1,4 +1,11 @@
-## Native Frame Generation 1.1.0
+## Native Frame Generation 1.1.0 for SPT 4.1.x
+
+### Mono port
+
+- Targets SPT 4.1.7, EFT build 40743, Unity 2022 and BepInEx 5.
+- Adds Frame Generation and NVIDIA DLAA dropdowns after the FSR 3 row. Both default to Off.
+- Uses the FPS camera’s SSAA renderer for capture and native-resolution DLSS.
+- Includes a standalone test for the 4.1 DLSS importer plus Mono tests for menu patches and the native bridge. In-game rendering still needs a raid check.
 
 ### New frame generation modes
 
@@ -15,12 +22,6 @@ After a few seconds in first person, hover over **Frame Generation** in Graphics
 
 **Tarkov’s FPS counter still shows only the frames the game renders.**
 
-### Fixes and compatibility
+### Installation
 
-- Fixed a camera startup error that could disable DLAA while loading.
-- Improved depth and motion capture with FSR 3 on Radeon GPUs.
-- Changed how the mod presents frames to avoid starting a second ReShade runtime. ReShade 6.8.0 and 6.9.1 passed standalone tests. The reported raid-start crash remains unconfirmed, and some effects may be missing during frame generation.
-
-### Updating from 1.0.0
-
-Close the game and extract the full ZIP into your SPT folder. Replace the existing plugin files so the new Intel libraries and updated bridge are installed together. Your saved settings carry over.
+Close SPT and extract `NativeFrameGen-SPT-4.1.x.zip` into your SPT 4.1.x folder. Keep all nine plugin files together. The SPT 5 release uses a different client.

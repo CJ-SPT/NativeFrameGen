@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -34,51 +35,96 @@ internal struct DisplayStats
 // queued a render-thread callback when the managed plugin is being torn down.
 internal sealed unsafe class Bridge
 {
+    // Unity's Mono profile lacks NativeLibrary. Use cached delegates for native calls.
+    // Resolve exports once from the plugin's own DLL, including the render-thread pointer.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern nint LoadLibraryW(string path);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true)]
+    private static extern nint GetProcAddress(nint module, string name);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int StartFn(nint runtime, int mode, nint window, nint color, nint depth, nint motion, nint scene, nint latency);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int IntelMaxFn(nint runtime, nint latency, uint vendorId, uint deviceId);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvidiaMaxFn(nint runtime, uint deviceId);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void SimulationFn(int session, int begin);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int FrameFn(int session, Frame* frame);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void PauseFn(int session);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void StopFn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate Stats StatsFn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate DisplayStats DisplayFn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void ErrorFn(byte* message, int capacity);
+
     private nint _amd, _nvidia, _intel, _latency;
-    private readonly delegate* unmanaged<nint, nint, uint, uint, int> _intelMax;
-    private readonly delegate* unmanaged<int, int, void> _simulation;
-    private readonly delegate* unmanaged<nint, uint, int> _nvidiaMax;
     internal readonly nint Callback;
-    private readonly delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, int> _start;
-    private readonly delegate* unmanaged<int, Frame*, int> _frame;
-    private readonly delegate* unmanaged<int, void> _pause;
-    private readonly delegate* unmanaged<void> _stop;
-    private readonly delegate* unmanaged<Stats> _stats;
-    private readonly delegate* unmanaged<DisplayStats> _display;
-    private readonly delegate* unmanaged<byte*, int, void> _error;
+    private readonly StartFn _start;
+    private readonly IntelMaxFn _intelMax;
+    private readonly NvidiaMaxFn _nvidiaMax;
+    private readonly SimulationFn _simulation;
+    private readonly FrameFn _frame;
+    private readonly PauseFn _pause;
+    private readonly StopFn _stop;
+    private readonly StatsFn _stats;
+    private readonly DisplayFn _display;
+    private readonly ErrorFn _error;
 
     public Bridge()
     {
-        if (sizeof(Frame) != 220 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 20)
+        if (IntPtr.Size != 8 || sizeof(Frame) != 220 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 20)
             throw new InvalidOperationException("Native layout mismatch.");
-        string dir = Path.GetDirectoryName(typeof(Bridge).Assembly.Location)!;
-        var module = NativeLibrary.Load(Path.Combine(dir, "NativeFrameGen.Bridge.dll"));
-        nint Find(string name) => NativeLibrary.GetExport(module, name);
+        var module = Load("NativeFrameGen.Bridge.dll");
+        nint Find(string name)
+        {
+            var address = GetProcAddress(module, name);
+            return address != 0 ? address : throw new EntryPointNotFoundException(name);
+        }
+        T Bind<T>(string name) where T : Delegate => Marshal.GetDelegateForFunctionPointer<T>(Find(name));
         Callback = Find("NfgRender");
-        _start = (delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, int>)Find("NfgStartV4");
-        _intelMax = (delegate* unmanaged<nint, nint, uint, uint, int>)Find("NfgIntelMax");
-        _simulation = (delegate* unmanaged<int, int, void>)Find("NfgSimulation");
-        _nvidiaMax = (delegate* unmanaged<nint, uint, int>)Find("NfgNvidiaMax");
-        _frame = (delegate* unmanaged<int, Frame*, int>)Find("NfgFrameV2");
-        _pause = (delegate* unmanaged<int, void>)Find("NfgPause");
-        _stats = (delegate* unmanaged<Stats>)Find("NfgStats");
-        _display = (delegate* unmanaged<DisplayStats>)Find("NfgDisplayV2");
-        _stop = (delegate* unmanaged<void>)Find("NfgStop");
-        _error = (delegate* unmanaged<byte*, int, void>)Find("NfgError");
+        _start = Bind<StartFn>("NfgStartV4");
+        _intelMax = Bind<IntelMaxFn>("NfgIntelMax");
+        _simulation = Bind<SimulationFn>("NfgSimulation");
+        _nvidiaMax = Bind<NvidiaMaxFn>("NfgNvidiaMax");
+        _frame = Bind<FrameFn>("NfgFrameV2");
+        _pause = Bind<PauseFn>("NfgPause");
+        _stats = Bind<StatsFn>("NfgStats");
+        _display = Bind<DisplayFn>("NfgDisplayV2");
+        _stop = Bind<StopFn>("NfgStop");
+        _error = Bind<ErrorFn>("NfgError");
     }
 
-    private static nint LoadRuntime(string name, string sha256)
+    private static nint Load(string name, string? sha256 = null)
     {
-        string file = Path.Combine(Path.GetDirectoryName(typeof(Bridge).Assembly.Location)!, name);
-        using var stream = File.OpenRead(file);
-        if (Convert.ToHexString(SHA256.HashData(stream)) != sha256)
-            throw new InvalidDataException($"Unexpected {name}. Reinstall Native Frame Generation.");
-        return NativeLibrary.Load(file);
+        string? directory = Path.GetDirectoryName(typeof(Bridge).Assembly.Location);
+        if (string.IsNullOrEmpty(directory)) throw new InvalidOperationException("Cannot locate the plugin directory.");
+        string file = Path.Combine(directory, name);
+        using var stream = sha256 == null ? null : File.OpenRead(file);
+        if (stream != null)
+        {
+            using var hash = SHA256.Create();
+            if (BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "") != sha256)
+                throw new InvalidDataException($"Unexpected {name}. Reinstall Native Frame Generation.");
+        }
+        var module = LoadLibraryW(file);
+        if (module == 0)
+        {
+            var error = new Win32Exception(Marshal.GetLastWin32Error());
+            throw new DllNotFoundException($"Could not load {file}. {error.Message}", error);
+        }
+        return module;
     }
 
     public int NvidiaMaximum(uint deviceId)
     {
-        if (_nvidia == 0) _nvidia = LoadRuntime("nvngx_dlssg.dll",
+        if (_nvidia == 0) _nvidia = Load("nvngx_dlssg.dll",
             "8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7");
         int max = _nvidiaMax(_nvidia, deviceId);
         if (max < 0) throw new InvalidOperationException(Error());
@@ -87,9 +133,9 @@ internal sealed unsafe class Bridge
 
     public int IntelMaximum(uint vendorId, uint deviceId)
     {
-        if (_latency == 0) _latency = LoadRuntime("libxell.dll",
+        if (_latency == 0) _latency = Load("libxell.dll",
             "D2030DCD694FDA8F2EC7E044B13E6DB8F0B56D4BA9113A5EFAD334E3F3DED8C7");
-        if (_intel == 0) _intel = LoadRuntime("libxess_fg.dll",
+        if (_intel == 0) _intel = Load("libxess_fg.dll",
             "EC5E0C65E075570C6EDE72618BB666D0BE0C2E10B2EA9762C0FE8CB8E375AB27");
         int max = _intelMax(_intel, _latency, vendorId, deviceId);
         if (max < 0) throw new InvalidOperationException(Error());
@@ -100,12 +146,12 @@ internal sealed unsafe class Bridge
 
     public int Start(GenerationMode mode, nint hwnd, Texture color, Texture depth, Texture motion, Texture? scene)
     {
-        if (mode == GenerationMode.FSR2x && _amd == 0) _amd = LoadRuntime("amd_fidelityfx_framegeneration_dx12.dll",
+        if (mode == GenerationMode.FSR2x && _amd == 0) _amd = Load("amd_fidelityfx_framegeneration_dx12.dll",
             "1429C91128D59A20120DD09B189A7E7DDFECF7E7B700D825BCE4C4C6E9C0D451");
         var runtime = mode.IsIntel() ? _intel : mode == GenerationMode.FSR2x ? _amd : _nvidia;
         int id = _start(runtime, (int)mode, hwnd,
             color.GetNativeTexturePtr(), depth.GetNativeTexturePtr(), motion.GetNativeTexturePtr(),
-            scene?.GetNativeTexturePtr() ?? 0, mode.IsIntel() ? _latency : 0);
+            scene?.GetNativeTexturePtr() ?? IntPtr.Zero, mode.IsIntel() ? _latency : 0);
         if (id == 0) throw new InvalidOperationException(Error());
         return id;
     }

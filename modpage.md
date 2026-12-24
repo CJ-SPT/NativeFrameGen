@@ -2,7 +2,9 @@
 
 ### About
 
-**Version 1.1.0** · SPT 5.0.0 · Client only · Experimental
+**Version 1.1.0** · SPT 4.1.x · Client only · Experimental
+
+This experimental port targets SPT 4.1.7 on EFT build 40743. Use the 4.1.x ZIP for this version. The in-game controls and raid rendering still need live testing.
 
 **Native Frame Generation** adds a **Frame Generation** dropdown to Tarkov’s **Settings → Graphics** menu. Choose **AMD FSR**, **NVIDIA DLSS** or **Intel XeSS** for smoother motion while you scan a treeline, track a target or swing around a corner.
 
@@ -30,7 +32,7 @@ Frame generation runs **in first person during raids**, including through magnif
 
 #### Before you start
 
-You’ll need **SPT 5.0.0** on 64-bit Windows and a GPU that supports **DirectX 12 feature level 12_0**. Leave Tarkov on DirectX 11. The plugin uses DirectX 12 internally, and the ZIP includes all required frame generation runtimes.
+You’ll need **SPT 4.1.x** on 64-bit Windows and a GPU that supports **DirectX 12 feature level 12_0**. Leave Tarkov on DirectX 11. The plugin uses DirectX 12 internally, and the ZIP includes all required frame generation runtimes.
 
 #### Install and enable
 
@@ -50,9 +52,9 @@ To choose a specific target, open **Native Frame Generation → Graphics → Dyn
 
 #### Enable NVIDIA DLAA
 
-If Tarkov supports DLSS on your NVIDIA GPU, open **Settings → Graphics**, set **NVIDIA DLSS** to **Quality**, check **NVIDIA DLAA** below **Frame Generation**, then click **Save**. DLAA is off by default.
+If Tarkov supports DLSS on your NVIDIA GPU, open **Settings → Graphics**, set **NVIDIA DLSS** to **Quality**, select **On** under **NVIDIA DLAA** below **Frame Generation**, then click **Save**. DLAA is off by default.
 
-DLAA renders the full image at your selected resolution. It can help with shimmering on fences and foliage, but the extra GPU work can lower your base FPS. The DLSS dropdown will still say **Quality**. Uncheck **NVIDIA DLAA** and save to return to regular DLSS Quality. Other DLSS modes and FSR keep their normal behavior.
+DLAA renders the full image at your selected resolution. It can help with shimmering on fences and foliage, but the extra GPU work can lower your base FPS. The DLSS dropdown will still say **Quality**. Set **NVIDIA DLAA** to **Off** and save to return to regular DLSS Quality. Other DLSS modes and FSR keep their normal behavior.
 
 #### Uninstall
 

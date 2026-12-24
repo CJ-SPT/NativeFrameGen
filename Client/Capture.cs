@@ -1,8 +1,8 @@
 using System;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.PostProcessing;
 using Object = UnityEngine.Object;
 using CaptureTarget = UnityEngine.Rendering.RenderTargetIdentifier;
 
@@ -16,9 +16,8 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
     private const CameraEvent Inputs = CameraEvent.BeforeImageEffects;
     private const CameraEvent Output = CameraEvent.AfterEverything;
     private CommandBuffer? _inputs, _sceneCopy, _finalCopy;
-    private RenderTexture? _depth, _motion, _color, _scene;
-    private Mesh? _triangle;
-    private Material? _copy;
+    private RenderTexture? _depth, _motion, _color, _scene, _discard;
+    private Vector2 _jitter, _jitterScale;
     private int _session, _lastFrame = -1;
     private Vector3 _position, _forward;
     private float _fov;
@@ -37,8 +36,13 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         throw new InvalidOperationException($"Cannot allocate {name} ({w}x{h} {format}).");
     }
 
-    public void Initialize(nint hwnd, Shader shader)
+    public void Initialize(nint hwnd, SSAAImpl impl)
     {
+        var propagator = camera.GetComponent<SSAAPropagator>();
+        var copy = propagator ? propagator.CopyDLSSResources : null;
+        if (!copy || !copy!.shader.isSupported || copy.passCount < 2 || !impl.FullScreenMesh)
+            throw new InvalidOperationException("EFT motion and depth copy pass unavailable.");
+        _jitterScale = new Vector2(impl.DLSSJitterXScale, impl.DLSSJitterYScale);
         // Gamma projects already produce display-encoded values in a UNorm target.
         var colorFormat = QualitySettings.activeColorSpace == ColorSpace.Gamma
             ? GraphicsFormat.R8G8B8A8_UNorm : GraphicsFormat.R8G8B8A8_SRGB;
@@ -46,23 +50,21 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         if (separateHud) _scene = Create("Scene", width, height, colorFormat);
         _depth = Create("Depth", renderSize.x, renderSize.y, GraphicsFormat.R32_SFloat);
         _motion = Create("Motion", renderSize.x, renderSize.y, GraphicsFormat.R16G16_SFloat);
-        _copy = new Material(shader) {hideFlags = HideFlags.HideAndDontSave};
-        if (_copy.passCount != 1) throw new InvalidOperationException("Unexpected EFT motion and depth shader.");
-        _triangle = new Mesh
-        {
-            name = "NativeFrameGen.Fullscreen",
-            hideFlags = HideFlags.HideAndDontSave,
-            vertices = new Vector3[] { new(-1,-1,0), new(-1,3,0), new(3,-1,0) },
-            triangles = new int[] {0, 1, 2}
-        };
+        // Pass zero also emits scene color. Only the two auxiliary outputs are needed.
+        _discard = Create("UnusedColor", renderSize.x, renderSize.y, GraphicsFormat.R8_UNorm);
         _session = bridge.Start(mode, hwnd, _color, _depth, _motion, _scene);
         _inputs = new CommandBuffer {name = "NativeFrameGen depth and motion"};
-        // EFT's single-pass DLSS source shader uses Load(position.xy). It writes
-        // raw UV velocity to target 0 and the hardware depth value to target 1.
-        Il2CppStructArray<CaptureTarget> buffers = new CaptureTarget[] {new(_motion), new(_depth)};
+        // Match DLSSWrapper.CopyDepthMotion in build 40743. Pass zero expects
+        // a UV-mapped quad and writes color, motion, then unmodified device depth.
+        var buffers = new CaptureTarget[] {new(_discard), new(_motion), new(_depth)};
         var cameraTarget = new CaptureTarget(BuiltinRenderTextureType.CameraTarget);
+        var properties = new MaterialPropertyBlock();
+        properties.SetTexture("_MainTex", Texture2D.blackTexture);
+        _inputs.SetGlobalVector("DLSSMVScale", impl.DLSSMVScale);
+        _inputs.DisableShaderKeyword("UPDOWN");
         _inputs.SetRenderTarget(buffers, new CaptureTarget(BuiltinRenderTextureType.None));
-        _inputs.DrawMesh(_triangle, Matrix4x4.identity, _copy, 0, 0);
+        _inputs.SetViewport(new Rect(0, 0, renderSize.x, renderSize.y));
+        _inputs.DrawMesh(impl.FullScreenMesh, Matrix4x4.identity, copy, 0, 0, properties);
         _inputs.SetRenderTarget(cameraTarget);
         _inputs.IssuePluginEvent(bridge.Callback, -_session);
         _finalCopy = new CommandBuffer {name = "NativeFrameGen final display copy"};
@@ -91,6 +93,7 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         }
         if (_attached) return;
         _attached = true;
+        Camera.onPreRender += SampleJitter;
         camera.AddCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.AddCommandBuffer(Output, _sceneCopy);
     }
@@ -100,16 +103,25 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         if (!_attached) return;
         _attached = false;
         _lastFrame = -1;
+        Camera.onPreRender -= SampleJitter;
         bridge.Pause(_session);
         if (!camera) return;
         camera.RemoveCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.RemoveCommandBuffer(Output, _sceneCopy);
     }
 
-    public void EndFrame(Vector2 jitter, bool scoped, int targetFps)
+    // The post-processing package shares jitter between cameras. Sample after
+    // this camera's OnPreCull, before an optic or UI camera can overwrite it.
+    private void SampleJitter(Camera current)
+    {
+        if (current == camera)
+            _jitter = Vector2.Scale(TemporalAntialiasing.jitterPixelSpace, _jitterScale);
+    }
+
+    public void EndFrame(bool scoped, int targetFps)
     {
         if (!_attached || !camera || !camera.isActiveAndEnabled || _lastFrame == Time.frameCount) return;
-        if (!_color!.IsCreated() || !_depth!.IsCreated() || !_motion!.IsCreated() ||
+        if (!_discard!.IsCreated() || !_color!.IsCreated() || !_depth!.IsCreated() || !_motion!.IsCreated() ||
             (_scene != null && !_scene.IsCreated())) throw new InvalidOperationException("Capture target was lost.");
         var t = camera.transform;
         var pos = t.position;
@@ -123,9 +135,10 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
             Near = camera.nearClipPlane, Far = camera.farClipPlane, Fov = fov * Mathf.Deg2Rad,
             DeltaMs = Math.Clamp(Time.unscaledDeltaTime * 1000f, 1, 100),
             TargetFps = targetFps,
-            JitterX = jitter.x, JitterY = jitter.y,
-            // EFT encodes current minus previous in top-left UV coordinates.
-            ScaleX = -renderSize.x, ScaleY = -renderSize.y, Reset = cut ? 1 : 0, Copied = UseBlit ? 1 : 0
+            JitterX = _jitter.x, JitterY = _jitter.y,
+            // The Unity 2022 copy pass uses bottom-left UVs. Match the game's
+            // SetDLSSEvaluateParametersExtInt conversion to render pixels.
+            ScaleX = -renderSize.x, ScaleY = renderSize.y, Reset = cut ? 1 : 0, Copied = UseBlit ? 1 : 0
         };
         if (mode != GenerationMode.FSR2x)
         {
@@ -158,7 +171,7 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
             _inputs?.Release();
             _sceneCopy?.Release();
             _finalCopy?.Release();
-            foreach (var item in new Object?[] {_color,_scene,_depth,_motion,_triangle,_copy})
+            foreach (var item in new Object?[] {_color,_scene,_depth,_motion,_discard})
                 if (item != null) Object.Destroy(item);
         }
     }

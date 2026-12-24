@@ -1,14 +1,16 @@
-# Native Frame Generation for SPT 5
+# Native Frame Generation for SPT 4.1.x
 
-**1.1.0 · Windows x64 · SPT 5.0.0 · EFT 1.3.5.1.48982 · Unity 6000.5.7f1**
+**1.1.0 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
 
-Experimental client plugin. [Forge description](modpage.md) · [Download 1.1.0](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.1.0/NativeFrameGen-1.1.0.zip) · [Patch notes](PATCHNOTES-1.1.0.md)
+Experimental client port. [Forge description](modpage.md) · [Port notes](PATCHNOTES-1.1.0.md)
+
+Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `master`. Use the ZIP built for your install. The port has standalone rendering and Mono tests. The in-game controls, camera capture and visual quality still need a live raid check.
 
 > **Tarkov’s in-game FPS counter doesn’t count generated frames.** It shows the game’s base frame rate, so the number can stay the same even when motion looks smoother. See [Checking performance](#checking-performance) to verify that frame generation is working.
 
 ## Installation
 
-Close SPT and extract the ZIP into the SPT root. Keep all nine files in `BepInEx/plugins/NativeFrameGen`. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
+Close SPT and extract `NativeFrameGen-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all nine files in `BepInEx/plugins/NativeFrameGen`. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
 
 ## Graphics settings
 
@@ -42,11 +44,11 @@ The mod chooses the frame count and uses NVIDIA NGX for interpolation. It does n
 
 ## NVIDIA DLAA
 
-In **Settings → Graphics**, set **NVIDIA DLSS** to **Quality**, enable **NVIDIA DLAA** below **Frame Generation**, then press **Save**. The toggle is off by default and appears on NVIDIA systems running Direct3D 11. It requires working DLSS in Tarkov. You can leave frame generation off or pair DLAA with any available frame generation mode.
+In **Settings → Graphics**, set **NVIDIA DLSS** to **Quality**, set **NVIDIA DLAA** below **Frame Generation** to **On**, then press **Save**. The dropdown defaults to Off and appears on NVIDIA systems running Direct3D 11. It requires working DLSS in Tarkov. You can leave frame generation off or pair DLAA with any available frame generation mode.
 
-DLAA renders at the output resolution. At 2560 × 1440, for example, the GPU shades all 2560 × 1440 pixels instead of the 1707 × 960 input used by DLSS Quality on the test system. This can reduce base FPS. The game still displays **Quality**. Selecting another DLSS mode or FSR suspends the override and preserves the preference. Uncheck **NVIDIA DLAA** and save to restore normal Quality upscaling.
+DLAA renders at the output resolution. At 2560 × 1440, for example, the GPU shades all 2560 × 1440 pixels instead of the 1707 × 960 input used by DLSS Quality on the test system. This can reduce base FPS. The game still displays **Quality**. Selecting another DLSS mode or FSR suspends the override and preserves the preference. Select **Off** under **NVIDIA DLAA** and save to restore normal Quality upscaling.
 
-To check the result, enter a raid, let the first-person view render for a few seconds and reopen **Settings → Graphics**. The **NVIDIA DLAA** row shows the measured input resolution. Hover over it for input and output sizes. At 1440p, look for **NVIDIA DLAA (2560×1440)**. **DLSS 1707×960** means the camera is still upscaling. **Waiting** means there is no confirmed first-person sample yet. **Save to apply** means the checkbox has an unsaved edit.
+To check the result, enter a raid, let the first-person view render for a few seconds and reopen **Settings → Graphics**. The **NVIDIA DLAA** row shows the measured input resolution. Hover over it for input and output sizes. At 1440p, look for **NVIDIA DLAA (2560×1440)**. **DLSS 1707×960** means the camera is still upscaling. **Waiting** means there is no confirmed first-person sample yet. **Save to apply** means the dropdown has an unsaved edit.
 
 The same preference is available under **Native Frame Generation → Graphics → DLAA** in BepInEx Configuration Manager. With **Advanced → DebugLogging** enabled, look for `NVIDIA DLAA active` and matching input and output dimensions in `BepInEx/LogOutput.log`. If the renderer rejects DLAA, the plugin attempts to restore DLSS Quality and logs a warning. Toggle DLAA off and save, then on and save to retry.
 
@@ -54,7 +56,7 @@ The same preference is available under **Native Frame Generation → Graphics �
 
 Spend a few seconds in first person, then open **Settings → Graphics** during the raid and hover over **Frame Generation**. The tooltip keeps the last one-second sample while capture is paused. It shows the original, generated and dropped frame counts or a reason capture is waiting. **XeSS queued** comes from Intel's swap chain. Windows may display fewer frames. This readout works with debug logging off.
 
-On a Radeon GPU, enable **AMD FSR 3.0** for upscaling, select **Intel XeSS (2x)** for frame generation and save. Keep other frame generation software off during the test. The plugin uses the active FSR 3 copy material for depth and motion when available.
+On a Radeon GPU, enable **AMD FSR 3.0** for upscaling, select **Intel XeSS (2x)** for frame generation and save. Keep other frame generation software off during the test. The plugin uses the same depth and motion pass on both upscalers.
 
 Enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager to log capture state changes, frame statistics and session summaries. This is off by default. Startup messages, warnings and errors remain visible.
 
@@ -85,13 +87,15 @@ If the game crashes on raid entry, check which mod version loaded in `BepInEx/Lo
 
 ## Build and test
 
-Keep the project under `<SPT>/Development`. Use PowerShell 7.3+, a .NET 10 SDK or later with .NET 10 targeting packs, Visual Studio x64 C++ tools and a Windows SDK. The SPT installation supplies BepInEx and IL2CPP references. The settings test requires a PowerShell runtime using .NET 10 or later.
+Keep a separate checkout under each install’s `Development` folder. To check out an existing local 4.1 branch alongside SPT 5, run `git worktree add "E:\SPT 4.1.x\Development\NativeFrameGen" spt-4.1.x` from the SPT 5 checkout once. Run the build from the 4.1 checkout. Use PowerShell 7.3+, a .NET 10 or later SDK, Visual Studio x64 C++ tools and the Windows SDK.
+
+The managed plugin targets .NET Standard 2.1. It references the local Unity, BepInEx and SPT assemblies. On a fresh build 40743 install, [PrepareReference.cs](PrepareReference.cs) uses SharpHDiffPatch.Core 2.3.0 to apply the SPT launcher delta to a private reference under `artifacts/refs`. The installed game assembly stays untouched. Once the launcher has patched the game, `Build.ps1` uses the installed assembly directly.
 
 ```powershell
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs, exercises the presenter in a hidden window and packages the mod. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs and packages `artifacts/NativeFrameGen-SPT-4.1.x.zip` after testing. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
 [Sdk.ps1](Sdk.ps1) caches pinned [AMD FidelityFX SDK v2.0.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.0.0) and [NVIDIA DLSS SDK 310.9.16](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689) components after checking hashes and runtime signatures. The release includes [AMD's notice](AMD-LICENSE.md) and the [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). This software contains source code provided by NVIDIA Corporation. Review the SDK distribution and attribution terms before publication.
 
@@ -100,8 +104,8 @@ This command builds both DLLs, exercises the presenter in a hidden window and pa
 ## Implementation
 
 - [GraphicsMenu.cs](Client/GraphicsMenu.cs) integrates both graphics controls, tooltips and Save/Discard behavior. [Plugin.cs](Client/Plugin.cs) selects the local raid camera and controls the capture lifetime.
-- [Dlaa.cs](Client/Dlaa.cs) selects [NVIDIA's DLAA quality value](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/include/nvsdk_ngx_defs.h) on a copy of the Quality profile at renderer creation and reconfigures existing cameras on settings changes. The readout compares the first-person camera input, DLSS evaluation dimensions and output target after the renderer advances. The game owns the renderer, jitter and DLSS runtime. The original profile and saved game enum stay intact.
-- [Capture.cs](Client/Capture.cs) collects motion, reversed depth, display color and optional pre-HUD color. It supplies unjittered GPU projection and view matrices to the NVIDIA and Intel backends. [FrameFeedback.cs](Client/FrameFeedback.cs) records submissions for the Graphics tooltip.
+- [Dlaa.cs](Client/Dlaa.cs) selects NVIDIA quality value 5 on the FPS camera. In build 40743, `SSAAPropagator` bypasses DLSS at ratios within 0.001 of 1. The plugin requests 0.998 to select the upscaling code path, then restores a full viewport in `SSAAImpl.ApplySwitch` before the next frame. The readout checks the camera and both textures passed to `TryRenderDLSS`. Switching off recomputes the normal Quality ratio. The game's saved mode and preset stay intact.
+- [Capture.cs](Client/Capture.cs) uses pass zero of `SSAAPropagator.CopyDLSSResources` to collect motion and reversed depth. The shader writes three targets. The plugin discards the first, then captures display color and optional pre-HUD color separately. It supplies unjittered GPU projection and view matrices to the NVIDIA and Intel backends. [FrameFeedback.cs](Client/FrameFeedback.cs) records submissions for the Graphics tooltip.
 - [Bridge.cpp](Native/Bridge.cpp) transfers D3D11 textures through GPU-shared resources to the D3D12 device on the same adapter. AMD and NVIDIA use DirectComposition. Camera cuts, input gaps, scope transitions and resume reset history. The bridge retains the game's original swap chain.
 - [Intel.h](Native/Intel.h) connects XeLL to the Intel proxy swap chain on a non-interactive child window. XeSS-FG handles interpolation and pacing. Debug counts come from the SDK's last present status. They count queued frames and cannot confirm physical display. The Intel tests cover DLAA, pacing, both HUD paths, child visibility, history resets and teardown. The Intel proxy owns its output images, so these tests check submission counts without pixel readback.
 - [Nvidia.h](Native/Nvidia.h) uses the direct NGX D3D12 API. It updates the previous camera once per consumed input, converts UV motion into signed render-pixel units, and evaluates each intermediate with a one-based index. The experimental normalized-scale implementation missed target positions. Both fractional and integral position tests passed after conversion to pixels.
