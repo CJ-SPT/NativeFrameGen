@@ -29,11 +29,13 @@ public sealed class Plugin : BaseUnityPlugin
     private Dlaa? _dlaa;
     private Bridge? _bridge;
     private Capture? _capture;
-    private bool _failed, _sdr, _scoped;
+    private CaptureFormat? _pendingFormat;
+    private bool _failed, _sdr;
+    private RaidView _view;
     private bool _reflexWarning;
-    private int _prepared = -1, _sent;
+    private int _prepared = -1, _sent, _startupFrames;
     private int _previousSent;
-    private float _report, _pauseTime, _sampleStart;
+    private float _report, _sampleStart;
     private Stats _previous;
     private DisplayStats _previousDisplay;
     private string? _state;
@@ -106,9 +108,21 @@ public sealed class Plugin : BaseUnityPlugin
         Logger.LogInfo($"Native Frame Generation for SPT 4.1 loaded. Frame generation mode: {_mode.Value}.");
     }
 
-    private void Waiting(string state, bool paused = false)
+    private void Waiting(string state)
     {
-        _feedback.Wait(_current, state, paused);
+        _feedback.Wait(_current, state);
+        State(state);
+    }
+
+    // Keep the GPU session through temporary gaps, even when the camera
+    // or the first-person upscaler is unavailable for an extended period.
+    private void PauseCapture(string state)
+    {
+        _capture?.Pause();
+        _pendingFormat = null;
+        _report = 0;
+        _startupFrames = 0;
+        _feedback.Wait(_current, state, paused: _capture != null);
         State(state);
     }
 
@@ -147,17 +161,10 @@ public sealed class Plugin : BaseUnityPlugin
             }
             if (_failed) return;
             if (!Singleton<GameWorld>.Instantiated || Singleton<GameWorld>.Instance is not { } world ||
-                world is HideoutGameWorld || world.MainPlayer is not { IsYourPlayer: true, FirstPersonPointOfView: true } player)
+                world is HideoutGameWorld || world.MainPlayer is not { IsYourPlayer: true } player)
             {
                 Stop();
                 Waiting("Waiting for an active first-person raid.");
-                return;
-            }
-            // Instance creates a new manager if called before the game has one.
-            if (!CameraManager.Exist || CameraManager.Instance is not { } manager || !manager.Camera)
-            {
-                Stop();
-                Waiting("Waiting for the raid camera.");
                 return;
             }
             if (Availability.DisplayIssue(SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
@@ -167,7 +174,6 @@ public sealed class Plugin : BaseUnityPlugin
                 Waiting(displayIssue);
                 return;
             }
-            var cam = manager.Camera;
             if (_current.IsIntel() && SystemInfo.graphicsDeviceVendorID == 0x10de &&
                 Singleton<SettingsManager>.Instantiated &&
                 Singleton<SettingsManager>.Instance.Graphics?.Settings?.NVidiaReflex is { } reflex &&
@@ -180,52 +186,65 @@ public sealed class Plugin : BaseUnityPlugin
                 return;
             }
             _reflexWarning = false;
-            if (!Application.isFocused || !cam || !cam.isActiveAndEnabled || player.IsInventoryOpened ||
-                (Cursor.visible && Cursor.lockState != CursorLockMode.Locked) || Time.timeScale <= 0)
+            if (!Application.isFocused)
             {
-                if (_capture != null)
-                {
-                    _capture.Pause();
-                    _report = 0;
-                    if (_pauseTime == 0) _pauseTime = Time.realtimeSinceStartup;
-                    if (Time.realtimeSinceStartup - _pauseTime > 10) Stop();
-                }
-                Waiting("Paused for UI, focus or inactive camera.", paused: true);
+                PauseCapture("Waiting for the game to regain focus.");
                 return;
             }
-            _pauseTime = 0;
+            // Instance creates a new manager if called before the game has one.
+            if (!player.FirstPersonPointOfView || !CameraManager.Exist || CameraManager.Instance is not { } manager ||
+                manager.Camera is not { } cam || !cam || !cam.isActiveAndEnabled)
+            {
+                PauseCapture("Waiting for the first-person raid camera.");
+                return;
+            }
             var ssaa = manager.SSAA;
             var impl = manager._ssaaImpl;
             if (!ssaa || !impl || impl.gameObject != cam.gameObject || !impl.isActiveAndEnabled)
             {
-                Stop();
-                Waiting("Waiting for the first-person camera's upscaler.");
+                PauseCapture("Waiting for the first-person camera's upscaler.");
                 return;
             }
             bool dlss = impl.IsUsingDLSS();
             if (Availability.UpscalerIssue(dlss, impl.UsesFSR3Upscaler()) is { } upscalerIssue)
             {
-                Stop();
-                Waiting(upscalerIssue);
+                // SSAA can be between render states even when the user has
+                // left upscaling enabled. Check the applied graphics settings.
+                if (Singleton<SettingsManager>.Instantiated &&
+                    Singleton<SettingsManager>.Instance.Graphics?.Settings is { DLSSEnabled: false, FSR3Enabled: false })
+                {
+                    Stop();
+                    Waiting(upscalerIssue);
+                }
+                else PauseCapture("Waiting for the raid upscaler.");
                 return;
             }
             var size = new Vector2Int(ssaa.GetInputWidth(), ssaa.GetInputHeight());
             int w = Screen.width, h = Screen.height;
             if (size.x < 128 || size.y < 128 || size.x > w || size.y > h)
             {
-                Stop();
-                Waiting("Waiting for stable camera dimensions.");
+                PauseCapture("Waiting for stable camera dimensions.");
                 return;
             }
-            if (_capture == null || !_capture.Matches(cam,w,h,size,dlss,_hud.Value))
+            var format = new CaptureFormat(w, h, size.x, size.y, dlss, _hud.Value);
+            // SSAA can report camera dimensions for a frame while switching targets.
+            if (_capture != null && _capture.Format != format && _pendingFormat != format)
+            {
+                PauseCapture("Waiting for the new capture dimensions to settle.");
+                _pendingFormat = format;
+                return;
+            }
+            _pendingFormat = null;
+            if (_capture == null || _capture.Format != format)
             {
                 Stop();
                 _bridge ??= new Bridge();
-                _capture = new Capture(_bridge, cam,w,h,size,dlss,_hud.Value,_current);
+                _capture = new Capture(_bridge, format, _current);
                 if (_debugLogging.Value)
                     Logger.LogInfo($"Starting {_current} capture, {size.x}x{size.y} to {w}x{h}, separate HUD {_hud.Value}.");
-                _capture.Initialize(GetForegroundWindow(), impl);
+                _capture.Initialize(GetForegroundWindow());
                 _sent = 0;
+                _startupFrames = 0;
                 _report = 0;
                 _feedback.Wait(_current, "Waiting for camera frames.");
                 if (_debugLogging.Value)
@@ -242,17 +261,23 @@ public sealed class Plugin : BaseUnityPlugin
                     Logger.LogInfo("Direct display target unavailable. Switching to the Unity end-of-frame copy.");
                 _capture.UseBlit = true;
             }
-            if (_sent > 120 && (stats.Captures == 0 || stats.Originals == 0))
+            // Inventory blur can outlast the inventory flag. Only reset history
+            // at the edges, and keep using the unscaled frame time in menus.
+            _view = new RaidView(manager.OpticCameraManager?.Camera?.isActiveAndEnabled == true,
+                player.IsInventoryOpened || impl.InventoryBlurIsEnabled ||
+                (Cursor.visible && Cursor.lockState != CursorLockMode.Locked) || Time.timeScale <= 0);
+            if (!_view.Menu && _startupFrames > 120 && (stats.Captures == 0 || stats.Originals == 0))
                 throw new InvalidOperationException($"No completed camera frames ({stats}).");
+            if (!_capture.Attach(cam, impl))
+            {
+                PauseCapture("Waiting for the camera's depth and motion copy pass.");
+                return;
+            }
             float now = Time.realtimeSinceStartup;
             _feedback.Observe(_current, stats, now);
             if (_debugLogging.Value) Report(stats, now);
-            // The optic is a second camera composited into the first-person view.
-            // Keep capturing the main camera while aiming, including the two transitions.
-            _scoped = manager.OpticCameraManager?.Camera?.isActiveAndEnabled == true;
-            _capture.Attach();
             _prepared = Time.frameCount;
-            State("Capturing first-person frames.");
+            State(_view.Menu ? "Capturing in-raid menu frames." : "Capturing first-person frames.");
         }
         catch (Exception ex) { Fail(ex); }
     }
@@ -291,8 +316,9 @@ public sealed class Plugin : BaseUnityPlugin
         if (_prepared != Time.frameCount || _capture == null || _mode.Value != _current) return;
         try
         {
-            _capture.EndFrame(_scoped, _targetFps.Value);
+            if (!_capture.EndFrame(_view, _targetFps.Value)) return;
             ++_sent;
+            if (!_view.Menu && _startupFrames <= 120) ++_startupFrames;
         }
         catch (Exception ex) { Fail(ex); }
     }
@@ -310,7 +336,7 @@ public sealed class Plugin : BaseUnityPlugin
     {
         var old = _capture;
         _capture = null;
-        _pauseTime = 0;
+        _pendingFormat = null;
         if (old == null) return;
         if (_debugLogging.Value)
             Logger.LogInfo($"Closing frame generation session. {old.Stats}, scope changes {old.ScopeChanges}.");

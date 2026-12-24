@@ -25,7 +25,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
     private const string Description =
         "Experimental. Inserts extra frames in first-person raids. Modes depend on GPU and driver. " +
         "Requires FSR 3, DLSS or DLAA, SDR, and borderless or windowed mode. " +
-        "For Intel XeSS, turn NVIDIA Reflex off. Stays active while scoped. Pauses in menus.";
+        "For Intel XeSS, turn NVIDIA Reflex off. Stays active in scopes and in-raid menus.";
 
     private static GraphicsMenu? _active;
     private readonly List<(MethodInfo Target, MethodInfo Hook)> _patches = new();

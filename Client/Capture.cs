@@ -8,10 +8,18 @@ using CaptureTarget = UnityEngine.Rendering.RenderTargetIdentifier;
 
 namespace NativeFrameGen;
 
-// One session per display size, render size, camera and upscaler. The two camera
-// buffers record once. The final screen copy is queued separately after UI rendering.
-internal sealed class Capture(Bridge bridge, Camera camera, int width, int height,
-    Vector2Int renderSize, bool dlss, bool separateHud, GenerationMode mode) : IDisposable
+internal readonly record struct RaidView(bool Scoped, bool Menu)
+{
+    internal bool Continues(RaidView previous, int lastFrame, int frame, float seconds) =>
+        lastFrame >= 0 && frame == lastFrame + 1 && seconds <= .1f && this == previous;
+}
+
+internal readonly record struct CaptureFormat(int Width, int Height, int RenderWidth, int RenderHeight,
+    bool Dlss, bool SeparateHud);
+
+// Textures and the presenter belong to the session. The copy pass and jitter
+// scales belong to the current Unity 2022 camera and its SSAA implementation.
+internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMode mode) : IDisposable
 {
     private const CameraEvent Inputs = CameraEvent.BeforeImageEffects;
     private const CameraEvent Output = CameraEvent.AfterEverything;
@@ -21,12 +29,14 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
     private int _session, _lastFrame = -1;
     private Vector3 _position, _forward;
     private float _fov;
-    private bool _attached, _lastScoped;
+    private Camera? _camera;
+    private SSAAImpl? _impl;
+    private Material? _copy;
+    private RaidView _lastView;
     public bool UseBlit { get; set; }
     public int ScopeChanges { get; private set; }
     public Stats Stats => bridge.Stats;
-    public bool Matches(Camera cam, int w, int h, Vector2Int size, bool isDlss, bool hud) =>
-        cam == camera && w == width && h == height && renderSize == size && dlss == isDlss && separateHud == hud;
+    public CaptureFormat Format { get; } = format;
 
     private static RenderTexture Create(string name, int w, int h, GraphicsFormat format)
     {
@@ -36,37 +46,20 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         throw new InvalidOperationException($"Cannot allocate {name} ({w}x{h} {format}).");
     }
 
-    public void Initialize(nint hwnd, SSAAImpl impl)
+    public void Initialize(nint hwnd)
     {
-        var propagator = camera.GetComponent<SSAAPropagator>();
-        var copy = propagator ? propagator.CopyDLSSResources : null;
-        if (!copy || !copy!.shader.isSupported || copy.passCount < 2 || !impl.FullScreenMesh)
-            throw new InvalidOperationException("EFT motion and depth copy pass unavailable.");
-        _jitterScale = new Vector2(impl.DLSSJitterXScale, impl.DLSSJitterYScale);
         // Gamma projects already produce display-encoded values in a UNorm target.
         var colorFormat = QualitySettings.activeColorSpace == ColorSpace.Gamma
             ? GraphicsFormat.R8G8B8A8_UNorm : GraphicsFormat.R8G8B8A8_SRGB;
-        _color = Create("Final", width, height, colorFormat);
-        if (separateHud) _scene = Create("Scene", width, height, colorFormat);
-        _depth = Create("Depth", renderSize.x, renderSize.y, GraphicsFormat.R32_SFloat);
-        _motion = Create("Motion", renderSize.x, renderSize.y, GraphicsFormat.R16G16_SFloat);
+        _color = Create("Final", Format.Width, Format.Height, colorFormat);
+        if (Format.SeparateHud) _scene = Create("Scene", Format.Width, Format.Height, colorFormat);
+        _depth = Create("Depth", Format.RenderWidth, Format.RenderHeight, GraphicsFormat.R32_SFloat);
+        _motion = Create("Motion", Format.RenderWidth, Format.RenderHeight, GraphicsFormat.R16G16_SFloat);
         // Pass zero also emits scene color. Only the two auxiliary outputs are needed.
-        _discard = Create("UnusedColor", renderSize.x, renderSize.y, GraphicsFormat.R8_UNorm);
+        _discard = Create("UnusedColor", Format.RenderWidth, Format.RenderHeight, GraphicsFormat.R8_UNorm);
         _session = bridge.Start(mode, hwnd, _color, _depth, _motion, _scene);
         _inputs = new CommandBuffer {name = "NativeFrameGen depth and motion"};
-        // Match DLSSWrapper.CopyDepthMotion in build 40743. Pass zero expects
-        // a UV-mapped quad and writes color, motion, then unmodified device depth.
-        var buffers = new CaptureTarget[] {new(_discard), new(_motion), new(_depth)};
         var cameraTarget = new CaptureTarget(BuiltinRenderTextureType.CameraTarget);
-        var properties = new MaterialPropertyBlock();
-        properties.SetTexture("_MainTex", Texture2D.blackTexture);
-        _inputs.SetGlobalVector("DLSSMVScale", impl.DLSSMVScale);
-        _inputs.DisableShaderKeyword("UPDOWN");
-        _inputs.SetRenderTarget(buffers, new CaptureTarget(BuiltinRenderTextureType.None));
-        _inputs.SetViewport(new Rect(0, 0, renderSize.x, renderSize.y));
-        _inputs.DrawMesh(impl.FullScreenMesh, Matrix4x4.identity, copy, 0, 0, properties);
-        _inputs.SetRenderTarget(cameraTarget);
-        _inputs.IssuePluginEvent(bridge.Callback, -_session);
         _finalCopy = new CommandBuffer {name = "NativeFrameGen final display copy"};
         _finalCopy.Blit(new CaptureTarget(BuiltinRenderTextureType.CurrentActive), new CaptureTarget(_color));
         if (_scene != null)
@@ -81,30 +74,71 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
     // attached camera has no previous Update, so begin its first sample here.
     public void BeginSimulation()
     {
-        if (_attached && mode.IsIntel()) bridge.Simulation(_session, true);
+        if (_camera is not null && mode.IsIntel()) bridge.Simulation(_session, true);
     }
 
-    public void Attach()
+    public bool Attach(Camera camera, SSAAImpl impl)
     {
+        bool resuming = _camera is null;
+        if ((_camera != camera || _impl != impl || !_copy) && !BindCamera(camera, impl))
+            return false;
         if (mode.IsIntel())
         {
-            if (!_attached) bridge.Simulation(_session, true);
+            if (resuming) bridge.Simulation(_session, true);
             bridge.Simulation(_session, false);
         }
-        if (_attached) return;
-        _attached = true;
+        return true;
+    }
+
+    private bool BindCamera(Camera camera, SSAAImpl impl)
+    {
+        var propagator = camera.GetComponent<SSAAPropagator>();
+        var copy = propagator ? propagator.CopyDLSSResources : null;
+        if (!copy || !copy!.shader || !copy.shader.isSupported || copy.passCount < 2 || !impl.FullScreenMesh)
+            return false;
+
+        DetachCamera();
+        // Re-record the game-owned resources for this camera. Pass zero in
+        // build 40743 writes color, motion, then unmodified device depth.
+        var buffers = new CaptureTarget[] {new(_discard), new(_motion), new(_depth)};
+        var properties = new MaterialPropertyBlock();
+        properties.SetTexture("_MainTex", Texture2D.blackTexture);
+        _inputs!.Clear();
+        _inputs.SetGlobalVector("DLSSMVScale", impl.DLSSMVScale);
+        _inputs.DisableShaderKeyword("UPDOWN");
+        _inputs.SetRenderTarget(buffers, new CaptureTarget(BuiltinRenderTextureType.None));
+        _inputs.SetViewport(new Rect(0, 0, Format.RenderWidth, Format.RenderHeight));
+        _inputs.DrawMesh(impl.FullScreenMesh, Matrix4x4.identity, copy, 0, 0, properties);
+        _inputs.SetRenderTarget(new CaptureTarget(BuiltinRenderTextureType.CameraTarget));
+        _inputs.IssuePluginEvent(bridge.Callback, -_session);
+        _jitterScale = new Vector2(impl.DLSSJitterXScale, impl.DLSSJitterYScale);
+        _camera = camera;
+        _impl = impl;
+        _copy = copy;
         Camera.onPreRender += SampleJitter;
         camera.AddCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.AddCommandBuffer(Output, _sceneCopy);
+        return true;
     }
 
     public void Pause()
     {
-        if (!_attached) return;
-        _attached = false;
-        _lastFrame = -1;
-        Camera.onPreRender -= SampleJitter;
+        if (_camera is null) return;
         bridge.Pause(_session);
+        DetachCamera();
+    }
+
+    private void DetachCamera()
+    {
+        var camera = _camera;
+        // A destroyed Unity camera can still have a subscribed managed delegate.
+        if (camera is null) return;
+        Camera.onPreRender -= SampleJitter;
+        _camera = null;
+        _impl = null;
+        _copy = null;
+        _lastFrame = -1;
+        _jitter = default;
         if (!camera) return;
         camera.RemoveCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.RemoveCommandBuffer(Output, _sceneCopy);
@@ -114,20 +148,21 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
     // this camera's OnPreCull, before an optic or UI camera can overwrite it.
     private void SampleJitter(Camera current)
     {
-        if (current == camera)
+        if (current == _camera)
             _jitter = Vector2.Scale(TemporalAntialiasing.jitterPixelSpace, _jitterScale);
     }
 
-    public void EndFrame(bool scoped, int targetFps)
+    public bool EndFrame(RaidView view, int targetFps)
     {
-        if (!_attached || !camera || !camera.isActiveAndEnabled || _lastFrame == Time.frameCount) return;
+        var camera = _camera;
+        if (camera == null || !camera.isActiveAndEnabled || _lastFrame == Time.frameCount) return false;
         if (!_discard!.IsCreated() || !_color!.IsCreated() || !_depth!.IsCreated() || !_motion!.IsCreated() ||
             (_scene != null && !_scene.IsCreated())) throw new InvalidOperationException("Capture target was lost.");
         var t = camera.transform;
         var pos = t.position;
         var forward = t.forward;
         float fov = camera.fieldOfView;
-        bool cut = _lastFrame < 0 || scoped != _lastScoped || Time.frameCount != _lastFrame+1 || Time.unscaledDeltaTime > .1f ||
+        bool cut = !view.Continues(_lastView, _lastFrame, Time.frameCount, Time.unscaledDeltaTime) ||
             (pos - _position).sqrMagnitude > 4 || Vector3.Dot(_forward, forward) < .8f || Math.Abs(fov - _fov) > 5;
         var input = new Frame
         {
@@ -138,7 +173,7 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
             JitterX = _jitter.x, JitterY = _jitter.y,
             // The Unity 2022 copy pass uses bottom-left UVs. Match the game's
             // SetDLSSEvaluateParametersExtInt conversion to render pixels.
-            ScaleX = -renderSize.x, ScaleY = renderSize.y, Reset = cut ? 1 : 0, Copied = UseBlit ? 1 : 0
+            ScaleX = -Format.RenderWidth, ScaleY = Format.RenderHeight, Reset = cut ? 1 : 0, Copied = UseBlit ? 1 : 0
         };
         if (mode != GenerationMode.FSR2x)
         {
@@ -153,12 +188,13 @@ internal sealed class Capture(Bridge bridge, Camera camera, int width, int heigh
         Graphics.SetRenderTarget((RenderTexture)null!);
         if (UseBlit) Graphics.ExecuteCommandBuffer(_finalCopy);
         bridge.Submit(_session, input);
-        if (_lastFrame >= 0 && scoped != _lastScoped) ++ScopeChanges;
+        if (_lastFrame >= 0 && view.Scoped != _lastView.Scoped) ++ScopeChanges;
         _lastFrame = Time.frameCount;
-        _lastScoped = scoped;
+        _lastView = view;
         _position = pos;
         _forward = forward;
         _fov = fov;
+        return true;
     }
 
     public void Dispose()

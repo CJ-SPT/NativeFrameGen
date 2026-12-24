@@ -1,4 +1,4 @@
-Native Frame Generation 1.1.0 and RivaTuner Statistics Server
+Native Frame Generation and RivaTuner Statistics Server
 
 Use this optional RTSS profile if Tarkov crashes on raid entry with the
 RTSS overlay enabled. The setting asks RTSS to render its Direct3D 12
