@@ -17,9 +17,9 @@ Install **one ZIP**. The two clients use different versions of Unity and BepInEx
 
 #### What changed in 1.2.0?
 
-- **Slow turns and frame pacing.** Improved how the camera handles small mouse movements, how DLSS Dynamic spaces frames when the multiplier changes, and how presentation recovers after a stall.
+- **New in 1.2.0 — NVIDIA Reflex 2 (Frame Warp).** Frame Warp uses the latest available camera rotation to adjust the scene just before presentation. Both ZIPs include the runtime. You can enable it independently of frame generation.
+- **DLSS Dynamic frame pacing.** Frames are spaced more evenly when the multiplier changes, and pacing settles sooner after a stutter.
 - **Built-in FPS counter.** Enter `fps 1` in a raid to see submitted FPS, base FPS, frame pacing and input delay together. The text fits the existing panel. Use `fps 0` to hide it. XeSS reports queue counts in the Graphics tooltip.
-- **Optional Frame Warp.** Use a more recent camera rotation to update the scene just before presentation. It’s off by default and can run on its own.
 - **SPT 4.1.x only.** Frame generation now stays active in [HollywoodCam](https://sp-mod.com/mod/2201/hollywoodcam) third person. The mod detects HollywoodCam automatically and resets frame history when you switch perspective, including first-person aiming. Frame Warp pauses in third person and resumes in ordinary first person.
 
 [Full 1.2.0 patch notes](https://github.com/CJ-SPT/NativeFrameGen/releases/tag/V1.2.0)
