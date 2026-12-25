@@ -8,12 +8,16 @@ Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** fra
 
 #### Which file do I need?
 
+**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
+
 | Your SPT install | Download | Target build |
 | --- | --- | --- |
 | **5.0.x** | [NativeFrameGen-1.2.0.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0.zip) | SPT 5.0.0 · EFT 48982 |
 | **4.1.x** | [NativeFrameGen-1.2.0-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0-SPT-4.1.x.zip) | SPT 4.1.7 · EFT 40743 |
 
-Install **one ZIP**. The two clients use different versions of Unity and BepInEx. Both ZIPs include the required frame generation libraries and NVIDIA’s Frame Warp runtime. No separate DLL download is needed.
+Install **one mod ZIP**. The two clients use different versions of Unity and BepInEx. Both builds include the required frame generation libraries and NVIDIA’s Frame Warp runtime. Keep the checker outside your SPT plugins folder.
+
+**Check in game** means the checker needs more information from Tarkov, such as the DLSS mode used for DLAA. **Unverified** means the check couldn’t finish. Extract the full ZIP with its `runtimes` folder and check your GPU driver.
 
 #### What changed in 1.2.0?
 
