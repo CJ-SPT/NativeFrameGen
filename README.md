@@ -4,13 +4,13 @@
 
 Experimental client port. [Forge description](modpage.md) · [Changes in 1.2.0](PATCHNOTES-1.2.0.md) · [Port notes](PATCHNOTES-1.1.0.md)
 
-Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `master`. Use the ZIP built for your install. The port has standalone rendering and Mono tests. The in-game controls, camera capture and visual quality still need a live raid check.
+Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `master`. Use the ZIP built for your install.
 
 > **Use `fps 1` in a raid.** The built-in counter shows submitted FPS, base FPS, frame pacing and input delay with DLSS, FSR and standalone Frame Warp. See [Checking performance](#checking-performance).
 
 ## Installation
 
-Close SPT and extract `NativeFrameGen-1.2.0-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all nine files in `BepInEx/plugins/NativeFrameGen`. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
+Close SPT and extract `NativeFrameGen-1.2.0-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all ten files in `BepInEx/plugins/NativeFrameGen/`, including the `FrameWarp` subfolder. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
 
 ## Graphics settings
 
@@ -44,7 +44,7 @@ The scope uses the main camera's motion and depth, so check for artifacts around
 
 **Off by default, experimental, RTX only.** Frame Warp adjusts the scene toward a more recent first-person camera rotation. Your aim, shots and game simulation stay under Tarkov's control. Tarkov supplies Reflex Low Latency. [NVIDIA's Reflex page](https://developer.nvidia.com/performance-rendering-tools/reflex) still lists general Frame Warp integration as pending. [NVIDIA currently lists DLSS Frame Generation as incompatible](https://www.nvidia.com/en-us/geforce/news/reflex-2-frame-warp-available-now-in-the-finals/). Combining them here uses an unofficial, separately tested NGX pass in the mod's own presenter.
 
-1. With SPT closed, put your copy of NVIDIA's **nvngx_latewarp.dll 310.7.0** in `BepInEx/plugins/NativeFrameGen/FrameWarp/`. The ZIP omits this optional runtime. The plugin checks SHA-256 `4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2` before loading. Leave Tarkov's Reflex and DLSS files in place.
+1. Extract the complete release ZIP. It includes NVIDIA’s **nvngx_latewarp.dll 310.7.0** in `BepInEx/plugins/NativeFrameGen/FrameWarp/`. The plugin checks SHA-256 `4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2` before loading. Leave Tarkov's Reflex and DLSS files in place.
 2. Keep **Advanced → SeparateHUD** enabled. Use the same display and upscaler settings as above. Set Tarkov’s **NVIDIA Reflex Low Latency** to **On** or **On + Boost**.
 3. Start with **Frame Generation → Off**, set **NVIDIA Reflex 2 (Frame Warp)** below DLAA to **On** and click **Save**. The same preference is available as **Graphics → FrameWarp** in BepInEx. To try interpolation, select a fixed **NVIDIA DLSS** multiplier or **Dynamic**. FSR and XeSS frame generation suspend the warp preference.
 4. Turn slowly in a raid, then hover over **NVIDIA Reflex 2 (Frame Warp)** to see the session counts. These include small corrections from previous captures. Check `BepInEx/LogOutput.log` for initialization and the first applied warp.
@@ -130,7 +130,7 @@ pwsh -NoProfile -File .\Build.ps1 -Test
 
 This command builds both DLLs and packages `artifacts/NativeFrameGen-1.2.0-SPT-4.1.x.zip` and `artifacts/NativeFrameGen-SPT-4.1.x.zip` after testing. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
-For Frame Warp tests, add `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"` to the command. The build verifies the hash and NVIDIA signature. With `-Deploy`, it installs the runtime in the local FrameWarp subfolder. The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA, delayed camera input, NGX reuse and the Direct3D 11 presentation path. The tests cannot measure end-to-end latency or confirm live raid behavior.
+For a complete release ZIP, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"` using the signed NVIDIA 310.7.0 runtime. The build checks its hash and signature, includes it under `FrameWarp/` and uses it for `-Test` and `-Deploy`. Omitting the parameter produces a development ZIP without Frame Warp. The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA, delayed camera input, NGX reuse and the Direct3D 11 presentation path. The tests cannot measure end-to-end latency or confirm live raid behavior.
 
 [Sdk.ps1](Sdk.ps1) caches pinned [AMD FidelityFX SDK v2.0.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.0.0) and [NVIDIA DLSS SDK 310.9.16](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689) components after checking hashes and runtime signatures. The release includes [AMD's notice](AMD-LICENSE.md) and the [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). This software contains source code provided by NVIDIA Corporation. Review the SDK distribution and attribution terms before publication.
 
