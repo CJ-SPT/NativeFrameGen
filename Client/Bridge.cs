@@ -31,6 +31,36 @@ internal struct DisplayStats
     public int Hz, Observed, Midpoints, TargetFps, Multiplier;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct WarpStats
+{
+    public int Originals, Extras;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct TimingStats
+{
+    public int Originals, Extras;
+    public float Seconds, P95Ms, LongestMs;
+    public int InputSamples;
+    public float InputToPresentMs;
+    public float GameMs, RenderMs, QueueMs, WorkerMs;
+
+    internal const string WidthSample = "888 FPS (888 base) | 88.8ms p95 | 888ms input";
+
+    internal readonly string CounterText(bool compact)
+    {
+        int count = Originals + Extras;
+        if (Seconds <= 0 || count <= 0) return "";
+        string input = InputSamples > 0 ? $"{InputToPresentMs:F0}ms" : "--";
+        // Both rates cover the exact same DXGI window. Never parse TMP text,
+        // a multiplier, or the independently sampled FPS of the game.
+        string fps = $"{count/Seconds:F0} FPS ({Originals/Seconds:F0} base)";
+        if (compact) return $"{fps} | {input} input";
+        return $"{fps} | {P95Ms:F1}ms p95 | {input} input";
+    }
+}
+
 // Keep loaded native modules resident for the lifetime of the game. Unity may have
 // queued a render-thread callback when the managed plugin is being torn down.
 internal sealed unsafe class Bridge
@@ -44,7 +74,11 @@ internal sealed unsafe class Bridge
     private static extern nint GetProcAddress(nint module, string name);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int StartFn(nint runtime, int mode, nint window, nint color, nint depth, nint motion, nint scene, nint latency);
+    private delegate int StartFn(nint runtime, int mode, nint window, nint color, nint depth, nint motion, nint scene, nint latency, nint warp);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void LateCameraFn(int session, int token, Matrix4x4* view, int confirmed, float nextMs);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate WarpStats WarpStatsFn();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int IntelMaxFn(nint runtime, nint latency, uint vendorId, uint deviceId);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -52,7 +86,7 @@ internal sealed unsafe class Bridge
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void SimulationFn(int session, int begin);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate int FrameFn(int session, Frame* frame);
+    private delegate int FrameFn(int session, Frame* frame, float inputAgeMs);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void PauseFn(int session);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -62,9 +96,13 @@ internal sealed unsafe class Bridge
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate DisplayStats DisplayFn();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate TimingStats TimingFn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void ErrorFn(byte* message, int capacity);
 
-    private nint _amd, _nvidia, _intel, _latency;
+    private nint _amd, _nvidia, _intel, _latency, _warp;
+    private readonly LateCameraFn _lateCamera;
+    private readonly WarpStatsFn _warpStats;
     internal readonly nint Callback;
     private readonly StartFn _start;
     private readonly IntelMaxFn _intelMax;
@@ -76,11 +114,13 @@ internal sealed unsafe class Bridge
     private readonly StopFn _stop;
     private readonly StatsFn _stats;
     private readonly DisplayFn _display;
+    private readonly TimingFn _timing;
     private readonly ErrorFn _error;
 
     public Bridge()
     {
-        if (IntPtr.Size != 8 || sizeof(Frame) != 220 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 20)
+        if (IntPtr.Size != 8 || sizeof(Frame) != 220 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 20 || sizeof(WarpStats) != 8 ||
+            sizeof(TimingStats) != 44)
             throw new InvalidOperationException("Native layout mismatch.");
         var module = Load("NativeFrameGen.Bridge.dll");
         nint Find(string name)
@@ -90,15 +130,18 @@ internal sealed unsafe class Bridge
         }
         T Bind<T>(string name) where T : Delegate => Marshal.GetDelegateForFunctionPointer<T>(Find(name));
         Callback = Find("NfgRender");
-        _start = Bind<StartFn>("NfgStartV4");
+        _start = Bind<StartFn>("NfgStartV5");
+        _lateCamera = Bind<LateCameraFn>("NfgLateCameraV3");
+        _warpStats = Bind<WarpStatsFn>("NfgWarpStats");
         _intelMax = Bind<IntelMaxFn>("NfgIntelMax");
         _simulation = Bind<SimulationFn>("NfgSimulation");
         _nvidiaMax = Bind<NvidiaMaxFn>("NfgNvidiaMax");
-        _frame = Bind<FrameFn>("NfgFrameV2");
+        _frame = Bind<FrameFn>("NfgFrameV3");
         _pause = Bind<PauseFn>("NfgPause");
         _endCapture = Bind<StopFn>("NfgEndCapture");
         _stats = Bind<StatsFn>("NfgStats");
         _display = Bind<DisplayFn>("NfgDisplayV2");
+        _timing = Bind<TimingFn>("NfgTimingV3");
         _stop = Bind<StopFn>("NfgStop");
         _error = Bind<ErrorFn>("NfgError");
     }
@@ -113,7 +156,9 @@ internal sealed unsafe class Bridge
         {
             using var hash = SHA256.Create();
             if (BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "") != sha256)
-                throw new InvalidDataException($"Unexpected {name}. Reinstall Native Frame Generation.");
+                throw new InvalidDataException(name == WarpFile
+                    ? "Unexpected Frame Warp runtime. Install the supported NVIDIA 310.7.0 build and restart."
+                    : $"Unexpected {name}. Reinstall Native Frame Generation.");
         }
         var module = LoadLibraryW(file);
         if (module == 0)
@@ -146,23 +191,40 @@ internal sealed unsafe class Bridge
 
     public void Simulation(int session, bool begin) => _simulation(session, begin ? 1 : 0);
 
-    public int Start(GenerationMode mode, nint hwnd, Texture color, Texture depth, Texture motion, Texture? scene)
+    internal const string WarpFile = @"FrameWarp\nvngx_latewarp.dll";
+    internal static bool HasWarpFile => File.Exists(Path.Combine(Path.GetDirectoryName(typeof(Bridge).Assembly.Location)!, WarpFile));
+
+    public int Start(GenerationMode mode, nint hwnd, Texture color, Texture depth, Texture motion, Texture? scene, bool warp)
     {
+        if (warp && _warp == 0) _warp = Load(WarpFile,
+            "4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2");
         if (mode == GenerationMode.FSR2x && _amd == 0) _amd = Load("amd_fidelityfx_framegeneration_dx12.dll",
             "1429C91128D59A20120DD09B189A7E7DDFECF7E7B700D825BCE4C4C6E9C0D451");
         var runtime = mode.IsIntel() ? _intel : mode == GenerationMode.FSR2x ? _amd : _nvidia;
-        int id = _start(runtime, (int)mode, hwnd,
+        const int warpOnly = 11;
+        int id = _start(runtime, warp && mode == GenerationMode.Off ? warpOnly : (int)mode, hwnd,
             color.GetNativeTexturePtr(), depth.GetNativeTexturePtr(), motion.GetNativeTexturePtr(),
-            scene?.GetNativeTexturePtr() ?? IntPtr.Zero, mode.IsIntel() ? _latency : 0);
+            scene?.GetNativeTexturePtr() ?? IntPtr.Zero, mode.IsIntel() ? _latency : 0, warp ? _warp : 0);
         if (id == 0) throw new InvalidOperationException(Error());
         return id;
     }
 
-    public void Submit(int id, Frame frame)
+    public int Submit(int id, Frame frame, bool suppressWarp)
     {
-        int token = _frame(id, &frame);
-        if (token > 0) GL.IssuePluginEvent(Callback, token);
+        int token = _frame(id, &frame, InputTiming.AgeMs(Time.frameCount));
+        if (token > 0)
+        {
+            // A standalone output can finish before LateUpdate. Invalidate
+            // suppressed views before handing them to the renderer.
+            if (suppressWarp) _lateCamera(id, token, null, 1, 0);
+            GL.IssuePluginEvent(Callback, token);
+        }
+        return token;
     }
+
+    public void LateCamera(int id, int token, Matrix4x4 view, bool valid, bool confirmed) =>
+        _lateCamera(id, token, valid ? &view : null, confirmed ? 1 : 0, Time.unscaledDeltaTime * 1000f);
+    public WarpStats WarpStats => _warpStats();
 
     public string Error()
     {
@@ -173,6 +235,7 @@ internal sealed unsafe class Bridge
 
     public Stats Stats => _stats();
     public DisplayStats Display => _display();
+    public TimingStats Timing => _timing();
     public void Pause(int id) => _pause(id);
     public void EndCapture() => _endCapture();
     public void Stop() => _stop();

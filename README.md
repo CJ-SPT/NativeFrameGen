@@ -1,16 +1,16 @@
 # Native Frame Generation for SPT 4.1.x
 
-**1.1.1 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
+**1.2.0 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
 
-Experimental client port. [Forge description](modpage.md) · [Changes in 1.1.1](PATCHNOTES-1.1.1.md) · [Port notes](PATCHNOTES-1.1.0.md)
+Experimental client port. [Forge description](modpage.md) · [Changes in 1.2.0](PATCHNOTES-1.2.0.md) · [Port notes](PATCHNOTES-1.1.0.md)
 
 Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `master`. Use the ZIP built for your install. The port has standalone rendering and Mono tests. The in-game controls, camera capture and visual quality still need a live raid check.
 
-> **Tarkov’s in-game FPS counter doesn’t count generated frames.** It shows the game’s base frame rate, so the number can stay the same even when motion looks smoother. See [Checking performance](#checking-performance) to verify that frame generation is working.
+> **Use `fps 1` in a raid.** The built-in counter shows submitted FPS, base FPS, frame pacing and input delay with DLSS, FSR and standalone Frame Warp. See [Checking performance](#checking-performance).
 
 ## Installation
 
-Close SPT and extract `NativeFrameGen-1.1.1-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all nine files in `BepInEx/plugins/NativeFrameGen`. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
+Close SPT and extract `NativeFrameGen-1.2.0-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all nine files in `BepInEx/plugins/NativeFrameGen`. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
 
 ## Graphics settings
 
@@ -20,7 +20,7 @@ Close SPT and extract `NativeFrameGen-1.1.1-SPT-4.1.x.zip` into the SPT 4.1.x ro
 
 | Mode | What the plugin does |
 | --- | --- |
-| Off | Leaves the original game output active. Default on fresh installations. |
+| Off | Disables interpolation. Uses the original game output unless you enable Frame Warp separately. |
 | AMD FSR (2x) | Generates one intermediate using FSR 3.1.5. An enabled prototype checkbox migrates to this mode. |
 | NVIDIA DLSS (2x) | Generates one intermediate using NVIDIA NGX. |
 | NVIDIA DLSS (3x–6x) | Generates two to five intermediate frames with Multi Frame Generation. Each multiplier is offered only up to the reported GPU and driver limit. |
@@ -32,13 +32,32 @@ The plugin checks NVIDIA and Intel support independently at startup and again on
 
 **For Intel XeSS**, select FSR 3.0, DLSS or DLAA as usual, turn **NVIDIA Reflex** off if present, then pick **Intel XeSS (2x)** under **Frame Generation** and save. The plugin leaves the Reflex setting under your control and suspends XeSS while Reflex is on. [Intel's XeSS-FG guide](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md) lists Shader Model 6.4 support for non-Intel GPUs and a maximum of 2x on those GPUs. This integration adds frame generation only.
 
-Frame generation stays active in local first-person raids, including magnified scopes, inventory, looting and in-raid menus. Opening or closing a menu resets interpolation history. If you Alt+Tab or the first-person camera temporarily stops supplying frames, the mod hides its output and keeps the session ready to resume. There is no 10-second timeout.
+Frame generation stays active during local raids, including magnified scopes, inventory, looting and in-raid menus. Opening or closing a menu resets interpolation history. If you Alt+Tab or the raid camera temporarily stops supplying frames, the mod hides its output and keeps the session ready to resume. There is no 10-second timeout.
 
-The scope uses the main camera's motion and depth, so check for artifacts around the lens. Try disabling **Advanced → SeparateHUD** for HUD artifacts. If the log reports suspension, switch to Off and save, then reselect a mode and save.
+**[HollywoodCam](https://sp-mod.com/mod/2201/hollywoodcam) support on SPT 4.1.x** is automatic. Install HollywoodCam separately. The plugin recognizes its third-person view on your local player and keeps frame generation running through shoulder views and freelook. Switching between first and third person, including first-person ADS, starts fresh frame history so the two perspectives never blend. Free camera and spectator views are excluded.
+
+Frame Warp pauses in third person because it corrects rotation alone and the camera also moves around your character. It resumes automatically in ordinary first person. The saved setting stays on.
+
+The scope uses the main camera's motion and depth, so check for artifacts around the lens. If the HUD looks distorted, disable Frame Warp first. If needed, try disabling **Advanced → SeparateHUD** too. Frame Warp requires SeparateHUD. If the log reports suspension, switch to Off and save, then reselect a mode and save.
+
+## NVIDIA Reflex 2 (Frame Warp)
+
+**Off by default, experimental, RTX only.** Frame Warp adjusts the scene toward a more recent first-person camera rotation. Your aim, shots and game simulation stay under Tarkov's control. Tarkov supplies Reflex Low Latency. [NVIDIA's Reflex page](https://developer.nvidia.com/performance-rendering-tools/reflex) still lists general Frame Warp integration as pending. [NVIDIA currently lists DLSS Frame Generation as incompatible](https://www.nvidia.com/en-us/geforce/news/reflex-2-frame-warp-available-now-in-the-finals/). Combining them here uses an unofficial, separately tested NGX pass in the mod's own presenter.
+
+1. With SPT closed, put your copy of NVIDIA's **nvngx_latewarp.dll 310.7.0** in `BepInEx/plugins/NativeFrameGen/FrameWarp/`. The ZIP omits this optional runtime. The plugin checks SHA-256 `4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2` before loading. Leave Tarkov's Reflex and DLSS files in place.
+2. Keep **Advanced → SeparateHUD** enabled. Use the same display and upscaler settings as above. Set Tarkov’s **NVIDIA Reflex Low Latency** to **On** or **On + Boost**.
+3. Start with **Frame Generation → Off**, set **NVIDIA Reflex 2 (Frame Warp)** below DLAA to **On** and click **Save**. The same preference is available as **Graphics → FrameWarp** in BepInEx. To try interpolation, select a fixed **NVIDIA DLSS** multiplier or **Dynamic**. FSR and XeSS frame generation suspend the warp preference.
+4. Turn slowly in a raid, then hover over **NVIDIA Reflex 2 (Frame Warp)** to see the session counts. These include small corrections from previous captures. Check `BepInEx/LogOutput.log` for initialization and the first applied warp.
+
+During a slow turn, Frame Warp smooths uneven camera increments. When the next camera is unavailable in standalone mode, it shares small rotations across two outputs. This can put the displayed scene up to half a base frame behind a steady turn, about 5 ms at 100 base FPS. The game still uses its own camera for aim and shots.
+
+Pan past a nearby corner and a distant surface in both directions. Check that the two surfaces travel together without shifting the HUD or dragging the weapon. Missing or inaccurate motion vectors can still affect the result.
+
+Menu and magnified scope transitions reset camera history. The mod skips new warp samples in these views, during camera cuts and on very fast turns. Check for edge artifacts, doubled weapon outlines or HUD errors. If needed, set Frame Warp to **Off** and save to keep your selected interpolation mode. A runtime failure suspends Frame Warp and retries the selected mode without it. To restore normal output completely, set both **Frame Warp** and **Frame Generation** to **Off** and save.
 
 ## Dynamic Multi Frame Generation
 
-Select **NVIDIA DLSS (Dynamic)** in **Frame Generation** and save. The mod reads the refresh rate of the monitor showing the game and checks for changes once a second. On a 180 Hz monitor, a steady 60 base FPS calls for 3x. At 75 FPS, the mod mixes 2x and 3x to aim for 180 FPS. Both groups span the same 13.33 ms source interval. The time between individual submissions varies with the number of intermediate frames. At or above the target, it passes through original frames. The game’s FPS cap stays unchanged.
+Select **NVIDIA DLSS (Dynamic)** in **Frame Generation** and save. The mod checks the monitor refresh rate once a second. At 60 base FPS on a 180 Hz display, the mod aims for 3x. At 75 FPS it alternates 2x and 3x, aiming for 5.56 ms between submissions. Dynamic can temporarily generate fewer frames to clear a backlog. At or above target it passes through originals. The game’s FPS cap stays unchanged.
 
 To set a different target, change **Native Frame Generation → Graphics → DynamicTargetFPS** in BepInEx Configuration Manager. Use **0** for automatic detection, with 60 FPS as a fallback if Windows cannot report the refresh rate. A positive value sets an explicit target in FPS. Changes apply during play and affect only Dynamic mode. GPU load, the supported multiplier and the display can limit the result.
 
@@ -50,11 +69,19 @@ In **Settings → Graphics**, set **NVIDIA DLSS** to **Quality**, set **NVIDIA D
 
 DLAA renders at the output resolution. At 2560 × 1440, for example, the GPU shades all 2560 × 1440 pixels instead of the 1707 × 960 input used by DLSS Quality on the test system. This can reduce base FPS. The game still displays **Quality**. Selecting another DLSS mode or FSR suspends the override and preserves the preference. Select **Off** under **NVIDIA DLAA** and save to restore normal Quality upscaling.
 
-To check the result, enter a raid, let the first-person view render for a few seconds and reopen **Settings → Graphics**. The **NVIDIA DLAA** row shows the measured input resolution. Hover over it for input and output sizes. At 1440p, look for **NVIDIA DLAA (2560×1440)**. **DLSS 1707×960** means the camera is still upscaling. **Waiting** means there is no confirmed first-person sample yet. **Save to apply** means the dropdown has an unsaved edit.
+To check the result, enter a raid, let the camera render for a few seconds and reopen **Settings → Graphics**. The **NVIDIA DLAA** row shows the measured input resolution. Hover over it for input and output sizes. At 1440p, look for **NVIDIA DLAA (2560×1440)**. **DLSS 1707×960** means the camera is still upscaling. **Waiting** means there is no confirmed raid camera sample yet. **Save to apply** means the dropdown has an unsaved edit.
 
 The same preference is available under **Native Frame Generation → Graphics → DLAA** in BepInEx Configuration Manager. With **Advanced → DebugLogging** enabled, look for `NVIDIA DLAA active` and matching input and output dimensions in `BepInEx/LogOutput.log`. If the renderer rejects DLAA, the plugin attempts to restore DLSS Quality and logs a warning. Toggle DLAA off and save, then on and save to retry.
 
 ## Checking performance
+
+Enter `fps 1` in Tarkov’s console in a raid. With DLSS, FSR or standalone Frame Warp active, a typical line reads `180 FPS (66 base) | 6.2ms p95 | 45ms input`. Use `fps 0` to hide it.
+
+- **FPS** counts successful submissions to Windows, including generated frames. **Base** counts originals in the same sample. In this example 66 originals and 114 generated frames were submitted per second. Windows can display fewer.
+- **p95** means 95% of the gaps between submissions were at most 6.2 ms in this example. Narrow layouts omit this field.
+- **Input** averages the interval from the start of Tarkov’s input update to the successful Present call for its corresponding original frame. The measurement includes time in the presentation queue. It excludes dropped frames, generated frames, hardware polling, remaining GPU work and monitor scanout. Missing input markers show `--`.
+
+The counter retains the last valid sample through brief interruptions, then shows **Waiting**. XeSS manages its own presentation. Use the Graphics tooltip for its queue counts.
 
 Open **Settings → Graphics** during a raid and hover over **Frame Generation**. The tooltip shows original, generated and dropped frame counts for the latest one-second sample, or a reason capture is waiting. Samples can include in-raid menus. **XeSS queued** comes from Intel's swap chain. Windows may display fewer frames. This readout works with debug logging off.
 
@@ -62,9 +89,9 @@ On a Radeon GPU, enable **AMD FSR 3.0** for upscaling, select **Intel XeSS (2x)*
 
 Enable **Native Frame Generation → Advanced → DebugLogging** in BepInEx Configuration Manager to log capture state changes, frame statistics and session summaries. This is off by default. Startup messages, warnings and errors remain visible.
 
-Search `BepInEx/LogOutput.log` for `Native Frame Generation`. The in-game FPS counter tracks original frames. An overlay that monitors only the game’s swap chain can also miss the separate frame generation output. Compare `game frames/s` with `submitted/s`, which includes generated frames. Windows may skip submissions, and DXGI display samples can be incomplete. The plugin leaves monitor settings and frame limits alone.
+Search `BepInEx/LogOutput.log` for `Native Frame Generation`. Compare `game frames/s` with `submitted/s`, which includes generated frames. The delay breakdown includes the game, render callback, presentation queue and worker time. External overlays can miss the separate output, and DXGI display samples can be incomplete.
 
-To check session reuse, open your inventory for 20 seconds and close it without changing graphics settings. With debug logging enabled, look for `Capturing in-raid menu frames` or a camera wait message followed by `Capturing first-person frames`. There should be no `Closing frame generation session` or new `Starting` entry during that sequence.
+To check session reuse, open your inventory for 20 seconds and close it without changing graphics settings. With debug logging enabled, look for `Capturing in-raid menu frames` or a camera wait message followed by `Capturing first-person frames` or `Capturing HollywoodCam third-person frames`. With HollywoodCam, also toggle perspectives and enter and leave first-person ADS. There should be no `Closing frame generation session` or new `Starting` entry during those switches with unchanged render dimensions.
 
 In Dynamic mode, look for `Dynamic target` and the latest multiplier. The multiplier can change between consecutive inputs. Use `submitted/s` to check the average over the sample period.
 
@@ -101,7 +128,9 @@ The managed plugin targets .NET Standard 2.1. It references the local Unity, Bep
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs and packages `artifacts/NativeFrameGen-1.1.1-SPT-4.1.x.zip` and `artifacts/NativeFrameGen-SPT-4.1.x.zip` after testing. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs and packages `artifacts/NativeFrameGen-1.2.0-SPT-4.1.x.zip` and `artifacts/NativeFrameGen-SPT-4.1.x.zip` after testing. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+
+For Frame Warp tests, add `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"` to the command. The build verifies the hash and NVIDIA signature. With `-Deploy`, it installs the runtime in the local FrameWarp subfolder. The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA, delayed camera input, NGX reuse and the Direct3D 11 presentation path. The tests cannot measure end-to-end latency or confirm live raid behavior.
 
 [Sdk.ps1](Sdk.ps1) caches pinned [AMD FidelityFX SDK v2.0.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.0.0) and [NVIDIA DLSS SDK 310.9.16](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689) components after checking hashes and runtime signatures. The release includes [AMD's notice](AMD-LICENSE.md) and the [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). This software contains source code provided by NVIDIA Corporation. Review the SDK distribution and attribution terms before publication.
 
@@ -109,10 +138,14 @@ This command builds both DLLs and packages `artifacts/NativeFrameGen-1.1.1-SPT-4
 
 ## Implementation
 
-- [GraphicsMenu.cs](Client/GraphicsMenu.cs) integrates both graphics controls, tooltips and Save/Discard behavior. [Plugin.cs](Client/Plugin.cs) selects the local raid camera and controls the capture lifetime.
+- [GraphicsMenu.cs](Client/GraphicsMenu.cs) integrates the three graphics dropdowns, tooltips and Save/Discard behavior. [Plugin.cs](Client/Plugin.cs) selects the local raid camera and controls the capture lifetime.
+- [FrameWarp.h](Native/FrameWarp.h) uses the NGX feature 15 interface documented by [Warp Lab](https://github.com/chasmlol/reflex2-warp-lab/blob/main/docs/FINDINGS.md). LateUpdate sends a provisional view and end-of-frame confirms it. [WarpCorrection.h](Native/WarpCorrection.h) uses neighbouring rotations and the time between views to adjust the correction for each output. [CameraHistory.h](Native/CameraHistory.h) keeps the transforms relative to the camera for precision far from the map origin.
+- [Composite.hlsl](Native/Composite.hlsl) keeps HUD pixels in place and compares motion against the captured view within 1.25 m. It converts the vertical motion vector from Unity 2022’s bottom-left coordinates, remembers near surfaces for up to three captures when motion is ambiguous, and samples fractional rotations between texels.
+- [PresentDeadline.h](Native/PresentDeadline.h) bounds catch-up after stalls. [QueuePacing.h](Native/QueuePacing.h) detects sustained waits. DLSS with Frame Warp raises the scheduling priority of the presentation thread only.
+- [RaidCounter.cs](Client/RaidCounter.cs) reuses the original label and redirects the game's periodic updates to a hidden copy until teardown. [InputTiming.cs](Client/InputTiming.cs) timestamps the input update without reading buttons or axes. [PresentTiming.h](Native/PresentTiming.h) pairs the timestamp with the original submission.
 - [Dlaa.cs](Client/Dlaa.cs) selects NVIDIA quality value 5 on the FPS camera. In build 40743, `SSAAPropagator` bypasses DLSS at ratios within 0.001 of 1. The plugin requests 0.998 to select the upscaling code path, then restores a full viewport in `SSAAImpl.ApplySwitch` before the next frame. The readout checks the camera and both textures passed to `TryRenderDLSS`. Switching off recomputes the normal Quality ratio. The game's saved mode and preset stay intact.
 - [Capture.cs](Client/Capture.cs) uses pass zero of `SSAAPropagator.CopyDLSSResources` to collect motion and reversed depth. A compatible replacement camera reuses the session and refreshes its copy pass and jitter scales. The shader writes three targets. The plugin discards the first, then captures display color and optional pre-HUD color separately. It supplies unjittered GPU projection and view matrices to the NVIDIA and Intel backends. [FrameFeedback.cs](Client/FrameFeedback.cs) records submissions for the Graphics tooltip.
-- [Bridge.cpp](Native/Bridge.cpp) transfers D3D11 textures through GPU-shared resources to the D3D12 device on the same adapter. AMD and NVIDIA use DirectComposition. Camera cuts, input gaps, scope transitions and resume reset history. The bridge retains the game's original swap chain. Ending a capture releases textures, swap chains, frame history and the current interpolation feature. The next capture can reuse the graphics queue and NGX initialization on the same device. Selecting **Off**, a capture failure or plugin shutdown releases the cached resources.
+- [Bridge.cpp](Native/Bridge.cpp) transfers D3D11 textures through GPU-shared resources to the D3D12 device on the same adapter. AMD and NVIDIA use DirectComposition. Camera cuts, input gaps, scope transitions and resume reset history. The bridge retains the game's original swap chain. Ending a capture releases textures, swap chains, frame history and the current interpolation feature. The next capture can reuse the graphics queue and NGX initialization on the same device. Turning off both frame generation and Frame Warp, a capture failure or plugin shutdown releases the cached resources.
 - [Intel.h](Native/Intel.h) connects XeLL to the Intel proxy swap chain on a non-interactive child window. XeSS-FG handles interpolation and pacing. Debug counts come from the SDK's last present status. They count queued frames and cannot confirm physical display. The Intel tests cover DLAA, pacing, both HUD paths, child visibility, history resets and teardown. The Intel proxy owns its output images, so these tests check submission counts without pixel readback.
 - [Nvidia.h](Native/Nvidia.h) uses the direct NGX D3D12 API. It updates the previous camera once per consumed input, converts UV motion into signed render-pixel units, and evaluates each intermediate with a one-based index. The experimental normalized-scale implementation missed target positions. Both fractional and integral position tests passed after conversion to pixels.
 - [Dynamic.h](Native/Dynamic.h) uses Unity’s unscaled frame interval, carries fractional counts across consecutive pairs and bounds each count by the GPU limit. At fractional rates between 1x and 2x, the bridge keeps NGX history current even on pairs that submit only the original. It skips evaluations during sustained bypass and resets history on re-entry. Tests cover changing multipliers, DLAA with Dynamic and frame pacing.

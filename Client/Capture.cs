@@ -8,14 +8,18 @@ using CaptureTarget = UnityEngine.Rendering.RenderTargetIdentifier;
 
 namespace NativeFrameGen;
 
-internal readonly record struct RaidView(bool Scoped, bool Menu)
+internal readonly record struct RaidView(bool Scoped, bool Menu, bool ThirdPerson)
 {
+    // Rotation alone cannot follow an orbit around the player. Keep the
+    // presenter and its frame generation history alive during third person.
+    internal bool SuppressWarp => Menu || Scoped || ThirdPerson;
+
     internal bool Continues(RaidView previous, int lastFrame, int frame, float seconds) =>
         lastFrame >= 0 && frame == lastFrame + 1 && seconds <= .1f && this == previous;
 }
 
 internal readonly record struct CaptureFormat(int Width, int Height, int RenderWidth, int RenderHeight,
-    bool Dlss, bool SeparateHud);
+    bool Dlss, bool SeparateHud, bool FrameWarp);
 
 // Textures and the presenter belong to the session. The copy pass and jitter
 // scales belong to the current Unity 2022 camera and its SSAA implementation.
@@ -26,7 +30,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
     private CommandBuffer? _inputs, _sceneCopy, _finalCopy;
     private RenderTexture? _depth, _motion, _color, _scene, _discard;
     private Vector2 _jitter, _jitterScale;
-    private int _session, _lastFrame = -1;
+    private int _session, _lastFrame = -1, _lastToken;
     private Vector3 _position, _forward;
     private float _fov;
     private Camera? _camera;
@@ -57,7 +61,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         _motion = Create("Motion", Format.RenderWidth, Format.RenderHeight, GraphicsFormat.R16G16_SFloat);
         // Pass zero also emits scene color. Only the two auxiliary outputs are needed.
         _discard = Create("UnusedColor", Format.RenderWidth, Format.RenderHeight, GraphicsFormat.R8_UNorm);
-        _session = bridge.Start(mode, hwnd, _color, _depth, _motion, _scene);
+        _session = bridge.Start(mode, hwnd, _color, _depth, _motion, _scene, Format.FrameWarp);
         _inputs = new CommandBuffer {name = "NativeFrameGen depth and motion"};
         var cameraTarget = new CaptureTarget(BuiltinRenderTextureType.CameraTarget);
         _finalCopy = new CommandBuffer {name = "NativeFrameGen final display copy"};
@@ -77,7 +81,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         if (_camera is not null && mode.IsIntel()) bridge.Simulation(_session, true);
     }
 
-    public bool Attach(Camera camera, SSAAImpl impl)
+    public bool Attach(Camera camera, SSAAImpl impl, RaidView view)
     {
         bool resuming = _camera is null;
         if ((_camera != camera || _impl != impl || !_copy) && !BindCamera(camera, impl))
@@ -86,6 +90,14 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         {
             if (resuming) bridge.Simulation(_session, true);
             bridge.Simulation(_session, false);
+        }
+        // Publish the next simulation pose while the worker is pacing
+        // the previous capture. BindCamera clears the token on a switch.
+        if (Format.FrameWarp && _lastToken > 0)
+        {
+            bool valid = !view.SuppressWarp &&
+                !IsCut(camera.transform.position, camera.transform.forward, camera.fieldOfView, view);
+            bridge.LateCamera(_session, _lastToken, valid ? camera.worldToCameraMatrix : default, valid, confirmed: false);
         }
         return true;
     }
@@ -138,6 +150,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         _impl = null;
         _copy = null;
         _lastFrame = -1;
+        _lastToken = 0;
         _jitter = default;
         if (!camera) return;
         camera.RemoveCommandBuffer(Inputs, _inputs);
@@ -152,6 +165,10 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
             _jitter = Vector2.Scale(TemporalAntialiasing.jitterPixelSpace, _jitterScale);
     }
 
+    private bool IsCut(Vector3 pos, Vector3 forward, float fov, RaidView view) =>
+        !view.Continues(_lastView, _lastFrame, Time.frameCount, Time.unscaledDeltaTime) ||
+        (pos - _position).sqrMagnitude > 4 || Vector3.Dot(_forward, forward) < .8f || Math.Abs(fov - _fov) > 5;
+
     public bool EndFrame(RaidView view, int targetFps)
     {
         var camera = _camera;
@@ -162,8 +179,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         var pos = t.position;
         var forward = t.forward;
         float fov = camera.fieldOfView;
-        bool cut = !view.Continues(_lastView, _lastFrame, Time.frameCount, Time.unscaledDeltaTime) ||
-            (pos - _position).sqrMagnitude > 4 || Vector3.Dot(_forward, forward) < .8f || Math.Abs(fov - _fov) > 5;
+        bool cut = IsCut(pos, forward, fov, view);
         var input = new Frame
         {
             Position = pos, Forward = forward, Up = t.up, Right = t.right,
@@ -181,13 +197,15 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
             // only when the corresponding textures are actually consumed.
             input.View = camera.worldToCameraMatrix;
             input.Projection = GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, false);
+            if (Format.FrameWarp && _lastToken > 0)
+                bridge.LateCamera(_session, _lastToken, input.View, !cut && !view.SuppressWarp, confirmed: true);
         }
         // WaitForEndOfFrame runs after the UI. Bind the display before the
         // render-thread callback. If the driver exposes no usable target there,
         // queue the display copy before the callback instead. Both stay on GPU.
         Graphics.SetRenderTarget((RenderTexture)null!);
         if (UseBlit) Graphics.ExecuteCommandBuffer(_finalCopy);
-        bridge.Submit(_session, input);
+        _lastToken = bridge.Submit(_session, input, Format.FrameWarp && view.SuppressWarp);
         if (_lastFrame >= 0 && view.Scoped != _lastView.Scoped) ++ScopeChanges;
         _lastFrame = Time.frameCount;
         _lastView = view;

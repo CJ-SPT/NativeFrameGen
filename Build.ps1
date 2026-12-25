@@ -1,9 +1,10 @@
 #requires -Version 7.3
 [CmdletBinding()]
-param([switch]$Test, [switch]$Deploy)
+param([switch]$Test, [switch]$Deploy, [string]$FrameWarpRuntime)
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The renderer needs the Windows SDK and MSVC x64.' }
 $game = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+if ($FrameWarpRuntime) { $FrameWarpRuntime = (Resolve-Path -LiteralPath $FrameWarpRuntime).Path }
 $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'Install Visual Studio C++ x64 tools.' }
@@ -22,13 +23,23 @@ try {
         $assembly = (Resolve-Path .\artifacts\refs\Assembly-CSharp.dll).Path
     }
     . .\Sdk.ps1
+    # Optional, local-only dependency. Keep it out of release staging.
+    if ($FrameWarpRuntime) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $FrameWarpRuntime
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike 'CN=NVIDIA Corporation,*' -or
+            (Get-FileHash -LiteralPath $FrameWarpRuntime).Hash -ne '4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2') {
+            throw 'Expected NVIDIA-signed nvngx_latewarp.dll 310.7.0.'
+        }
+    }
     dotnet build .\NativeFrameGen.sln -c Release --nologo "-p:GameAssembly=$assembly"
     if ($LASTEXITCODE) { throw 'Managed plugin build failed.' }
+    & fxc.exe /nologo /T cs_5_1 /E main /O3 /Vn compositeShader /Fh artifacts\Composite.h Native\Composite.hlsl
+    if ($LASTEXITCODE) { throw 'Frame Warp composite shader build failed.' }
     function Build-FrameBridge([string]$dir, [switch]$VerifyPixels, [switch]$Output11) {
         [void][IO.Directory]::CreateDirectory($dir)
         $defines = @(if ($VerifyPixels) { '/DNFG_VERIFY_PIXELS' })
         if ($Output11) { $defines += '/DNFG_TEST_D3D11_OUTPUT' }
-        & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /LD /Iartifacts\sdk @defines Native\Bridge.cpp "/Fo$dir\Bridge.obj" /link artifacts\sdk\ngx\nvsdk_ngx_s.lib d3d12.lib d3d11.lib dxgi.lib dcomp.lib user32.lib advapi32.lib "/out:$dir\NativeFrameGen.Bridge.dll" "/implib:$dir\NativeFrameGen.Bridge.lib"
+        & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /LD /Iartifacts /Iartifacts\sdk @defines Native\Bridge.cpp "/Fo$dir\Bridge.obj" /link artifacts\sdk\ngx\nvsdk_ngx_s.lib d3d12.lib d3d11.lib dxgi.lib dcomp.lib user32.lib advapi32.lib "/out:$dir\NativeFrameGen.Bridge.dll" "/implib:$dir\NativeFrameGen.Bridge.lib"
         if ($LASTEXITCODE) { throw 'Native bridge build failed.' }
     }
     Build-FrameBridge 'artifacts'
@@ -36,7 +47,7 @@ try {
         $client = '.\Client\bin\Release\netstandard2.1\NativeFrameGen.dll'
         & .\Tests\VerifyInterop.ps1 -GameRoot $game -Client $client -GameAssembly $assembly
         & .\Tests\VerifySettings.ps1 -GameRoot $game -Client $client -GameAssembly $assembly
-        & .\Tests\VerifyBridge.ps1 -GameRoot $game -Client $client -GameAssembly $assembly
+        & .\Tests\VerifyBridge.ps1 -GameRoot $game -Client $client -GameAssembly $assembly -FrameWarpRuntime $FrameWarpRuntime
         & cl.exe /nologo /std:c++20 /EHsc /O2 /W3 /MT /DNFG_CLIENT /Iartifacts\sdk Tests\Presenter.cpp /Foartifacts\Presenter.obj /link d3d11.lib user32.lib artifacts\NativeFrameGen.Bridge.lib /out:artifacts\Presenter.exe
         if ($LASTEXITCODE) { throw 'Presenter test build failed.' }
         Build-FrameBridge 'artifacts\pixels' -VerifyPixels
@@ -45,7 +56,7 @@ try {
             Push-Location -LiteralPath $dir
             try {
                 & .\Presenter.exe @options | Tee-Object -FilePath $log |
-                    Select-String 'GPU:|Testing (FSR|DLSS|XeSS)|^(DLAA|DLSS Quality|DLSS Balanced) |PACING:|DXGI:|DYNAMIC:|SKIP:|FAIL|PASS: (D3D11|Dynamic|same session)'
+                    Select-String 'GPU:|Testing (FSR|DLSS|XeSS)|^(DLAA|DLSS Quality|DLSS Balanced) |PACING:|TIMING:|DXGI:|DYNAMIC:|SKIP:|FAIL|^PASS:'
                 if ($LASTEXITCODE) { throw "Presentation test failed. See $dir\$log" }
             } finally { Pop-Location }
         }
@@ -61,6 +72,21 @@ try {
         Invoke-FrameTest 'artifacts\pixels' 'nvidia.txt' @('--nvidia')
         Invoke-FrameTest 'artifacts\pixels' 'dynamic.txt' @('--dynamic','--nvidia')
         $plugins = Join-Path $game 'EscapeFromTarkov_Data\Plugins\x86_64'
+        if ($FrameWarpRuntime) {
+            $warpTest = 'artifacts\framewarp-tests'
+            [void][IO.Directory]::CreateDirectory("$warpTest\ngx")
+            [void][IO.Directory]::CreateDirectory("$warpTest\FrameWarp")
+            Copy-Item -LiteralPath 'artifacts\Presenter.exe','artifacts\pixels\NativeFrameGen.Bridge.dll' -Destination $warpTest -Force
+            Copy-Item -LiteralPath $nvidia -Destination "$warpTest\ngx" -Force
+            Copy-Item -LiteralPath $FrameWarpRuntime -Destination "$warpTest\FrameWarp\nvngx_latewarp.dll" -Force
+            Invoke-FrameTest $warpTest 'warp.txt' @('--warp','--nvidia')
+            Invoke-FrameTest $warpTest 'warp-dlaa.txt' @('--dlaa',$plugins,'--warp','--nvidia')
+            Copy-Item -LiteralPath 'artifacts\NativeFrameGen.Bridge.dll' -Destination $warpTest -Force
+            Invoke-FrameTest $warpTest 'warp-pacing.txt' @('--pace','--warp','--nvidia')
+            Invoke-FrameTest $warpTest 'warp-pan-dlaa.txt' @('--pace-dlaa',$plugins,'--warp','--nvidia')
+            Copy-Item -LiteralPath 'artifacts\compat11\NativeFrameGen.Bridge.dll' -Destination $warpTest -Force
+            Invoke-FrameTest $warpTest 'warp-compat11.txt' @('--warp','--nvidia')
+        }
         Invoke-FrameTest 'artifacts\pixels' 'dlaa-fsr.txt' @('--dlaa',$plugins)
         Invoke-FrameTest 'artifacts\pixels' 'dlaa-nvidia.txt' @('--dlaa',$plugins,'--nvidia')
         Invoke-FrameTest 'artifacts\pixels' 'dlaa-dynamic.txt' @('--dlaa',$plugins,'--dynamic','--nvidia')
@@ -84,6 +110,9 @@ try {
                  '.\artifacts\NativeFrameGen.Bridge.dll', $amd, '.\AMD-LICENSE.md',
                  $nvidia, (Join-Path $ngx 'NVIDIA-LICENSE.txt'), $xeLicense) + $xeRuntimes
     Copy-Item -LiteralPath $outputs -Destination $stage -Force
+    if (Get-ChildItem -LiteralPath .\artifacts\release\BepInEx -Filter nvngx_latewarp.dll -Recurse -File) {
+        throw 'Remove the optional Frame Warp runtime from release staging before packaging.'
+    }
     Compress-Archive -LiteralPath .\artifacts\release\BepInEx -DestinationPath .\artifacts\NativeFrameGen-SPT-4.1.x.zip -Force
     $version = [Reflection.AssemblyName]::GetAssemblyName("$stage\NativeFrameGen.dll").Version.ToString(3)
     $package = "$PSScriptRoot\artifacts\NativeFrameGen-$version-SPT-4.1.x.zip"
@@ -100,6 +129,11 @@ try {
         $dest = Join-Path $game $relative
         [void][IO.Directory]::CreateDirectory($dest)
         Copy-Item -LiteralPath $outputs -Destination $dest -Force
+        if ($FrameWarpRuntime) {
+            [void][IO.Directory]::CreateDirectory("$dest\FrameWarp")
+            $warpTarget = "$dest\FrameWarp\nvngx_latewarp.dll"
+            if ($FrameWarpRuntime -ne $warpTarget) { Copy-Item -LiteralPath $FrameWarpRuntime -Destination $warpTarget -Force }
+        }
         Write-Output "Deployed to $dest"
     }
 }

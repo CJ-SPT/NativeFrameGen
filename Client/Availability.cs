@@ -6,7 +6,7 @@ namespace NativeFrameGen;
 // These are stable native IDs. The menu can omit unsupported multipliers independently.
 internal enum GenerationMode { Off, FSR2x, DLSS2x, DLSS3x, DLSS4x, DLSS5x, DLSS6x, XeSS2x, XeSS3x, XeSS4x, DLSSDynamic }
 
-// Report the first-person camera only. A checked preference alone says nothing about the render size.
+// Report the raid camera only. A checked preference alone says nothing about the render size.
 internal enum DlaaState { Waiting, Upscaling, Active, Failed }
 
 internal readonly record struct DlaaStatus(DlaaState State, int Width = 0, int Height = 0,
@@ -29,20 +29,22 @@ internal readonly record struct DlaaStatus(DlaaState State, int Width = 0, int H
         DlaaState.Active => $"NVIDIA DLAA active: {Width}x{Height} to {OutputWidth}x{OutputHeight}.",
         DlaaState.Upscaling => $"DLSS input: {Width}x{Height} to {OutputWidth}x{OutputHeight}.",
         DlaaState.Failed => "DLAA could not be verified. Check the plugin log.",
-        _ => "Waiting for the first-person camera to render in a raid."
+        _ => "Waiting for the raid camera to render."
     };
 }
 
 // Only commit controls the player actually edited, even if a save completes after closing the menu.
-internal readonly record struct GraphicsEdits(GenerationMode? Mode, bool? Dlaa)
+internal readonly record struct GraphicsEdits(GenerationMode? Mode, bool? Dlaa, bool? FrameWarp)
 {
-    internal bool HasChanges => Mode.HasValue || Dlaa.HasValue;
+    internal bool HasChanges => Mode.HasValue || Dlaa.HasValue || FrameWarp.HasValue;
 
-    internal GraphicsEdits Commit(ModeSetting mode, ConfigEntry<bool> dlaa, GraphicsEdits current)
+    internal GraphicsEdits Commit(ModeSetting mode, ConfigEntry<bool> dlaa, ConfigEntry<bool> warp, GraphicsEdits current)
     {
         if (Mode is { } m) mode.Value = m;
         if (Dlaa is { } d) dlaa.Value = d;
-        return new(current.Mode == Mode ? null : current.Mode, current.Dlaa == Dlaa ? null : current.Dlaa);
+        if (FrameWarp is { } w) warp.Value = w;
+        return new(current.Mode == Mode ? null : current.Mode, current.Dlaa == Dlaa ? null : current.Dlaa,
+            current.FrameWarp == FrameWarp ? null : current.FrameWarp);
     }
 }
 
@@ -59,7 +61,7 @@ internal sealed class ModeSetting
         _choices = choices;
         _labels = Array.ConvertAll(choices, Availability.Label);
         _entry = file.Bind("Graphics", "Mode", _labels[0],
-            new ConfigDescription("Frame generation in first-person raids. Requires FSR 3, DLSS or DLAA. Turn NVIDIA Reflex off for Intel XeSS.",
+            new ConfigDescription("Frame generation during raids, including HollywoodCam third person. Requires FSR 3, DLSS or DLAA. Turn NVIDIA Reflex off for Intel XeSS.",
                 new AcceptableValueList<string>(_labels)));
         if (migrate) Value = GenerationMode.FSR2x;
     }
@@ -99,6 +101,24 @@ internal static class Availability
 
     internal static ConfigEntry<bool> BindDlaa(ConfigFile file) =>
         file.Bind("Graphics", "DLAA", false, DlaaDescription);
+
+    internal const string WarpDescription =
+        "Experimental. Reproject the scene toward the next raid camera rotation. Requires NVIDIA Reflex, " +
+        "SeparateHUD and the optional NVIDIA Frame Warp 310.7 runtime. Use alone or with NVIDIA DLSS frame generation. " +
+        "Combining them is unofficial and can cause artifacts. Pauses in menus, magnified scopes and HollywoodCam third person.";
+
+    internal static ConfigEntry<bool> BindWarp(ConfigFile file) =>
+        file.Bind("Graphics", "FrameWarp", false, WarpDescription);
+
+    internal static string? WarpIssue(GenerationMode mode, bool nvidia, bool installed, bool hud, bool reflex)
+    {
+        if (!nvidia) return "Frame Warp requires an NVIDIA RTX GPU on Direct3D 11.";
+        if (!installed) return @"Missing optional FrameWarp\nvngx_latewarp.dll (310.7) in the plugin folder. Restart after installing.";
+        if (mode == GenerationMode.FSR2x || mode.IsIntel()) return "Set Frame Generation to Off or NVIDIA DLSS for Frame Warp.";
+        if (!hud) return "Enable SeparateHUD in Native Frame Generation to use Frame Warp.";
+        if (!reflex) return "Turn on Tarkov's NVIDIA Reflex or Reflex + Boost to use Frame Warp.";
+        return null;
+    }
 
     internal static ConfigEntry<int> BindTarget(ConfigFile file) =>
         file.Bind("Graphics", "DynamicTargetFPS", 0,
