@@ -1,15 +1,17 @@
 ## Native Frame Generation 1.2.0
 
-**Version 1.2.0 introduces NVIDIA Reflex 2 (Frame Warp).** Both downloads include the required NVIDIA runtime. This release also adds input delay to `fps 1`, adjusts DLSS Dynamic frame pacing and brings HollywoodCam support to SPT 4.1.x.
+**Version 1.2.0 introduces NVIDIA Reflex 2 (Frame Warp).** Both mod builds include the required NVIDIA runtime. This release also adds input delay to `fps 1`, adjusts DLSS Dynamic frame pacing and brings HollywoodCam support to SPT 4.1.x.
 
 ### Download
+
+**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
 
 | SPT version | Download |
 | --- | --- |
 | **5.0.x** | [NativeFrameGen-1.2.0.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0.zip) |
 | **4.1.x** | [NativeFrameGen-1.2.0-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0-SPT-4.1.x.zip) |
 
-Close the game and extract **one ZIP** into the SPT folder containing `EscapeFromTarkov.exe`. Open **Settings → Graphics** to choose a frame generation mode.
+Close the game and extract the **mod ZIP for your SPT version** into the folder containing `EscapeFromTarkov.exe`. Open **Settings → Graphics** to choose a frame generation mode.
 
 ### NVIDIA Reflex 2 (Frame Warp)
 

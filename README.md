@@ -6,6 +6,14 @@ Experimental client plugin. [Forge description](modpage.md) · [Releases](https:
 
 > **Use `fps 1` in a raid.** With DLSS, FSR or standalone Frame Warp, Tarkov’s counter shows submitted FPS, base FPS, frame times and input-to-present delay. See [Checking performance](#checking-performance).
 
+## Compatibility checker
+
+**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
+
+**Available** means a runtime check passed on this GPU and driver. **Unavailable** means a requirement was missing. **Check in game** covers features such as DLAA that need the game’s renderer for confirmation. **Unverified** indicates a failed check, such as a missing DLL. The checker leaves game settings alone and measures no in-raid frame rates.
+
+For a report on every adapter, run `NativeFrameGen-Checker.exe --report report.txt`. To build from source, use `pwsh -File .\Compatibility\Checker\Build.ps1 -Test` with the same Windows build tools as the mod. The build uses the signed Frame Warp runtime installed alongside the plugin or supplied via `-FrameWarpRuntime`.
+
 ## Installation
 
 Close SPT and extract the ZIP into the SPT root. Keep all ten files in `BepInEx/plugins/NativeFrameGen/`, including the `FrameWarp` subfolder. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
