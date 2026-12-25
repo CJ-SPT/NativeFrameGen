@@ -1,6 +1,6 @@
 ## Native Frame Generation 1.2.0
 
-**NVIDIA Reflex 2 Frame Warp is here.** Both downloads include the required NVIDIA runtime. Version 1.2.0 also improves slow camera pans and DLSS Dynamic frame pacing, adds input delay to `fps 1`, and brings HollywoodCam support to SPT 4.1.x.
+**Version 1.2.0 introduces NVIDIA Reflex 2 (Frame Warp).** Both downloads include the required NVIDIA runtime. This release also adds input delay to `fps 1`, adjusts DLSS Dynamic frame pacing and brings HollywoodCam support to SPT 4.1.x.
 
 ### Download
 
@@ -13,7 +13,7 @@ Close the game and extract **one ZIP** into the SPT folder containing `EscapeFro
 
 ### NVIDIA Reflex 2 (Frame Warp)
 
-Frame Warp uses a more recent camera rotation to update the view just before it reaches your screen. It works on its own, so you can use it even with frame generation turned off.
+When you turn, Frame Warp uses the latest available camera rotation to adjust the scene just before presentation. It uses depth and motion data to distinguish nearby scenery from your weapon and keeps the HUD separate. You can use it with frame generation turned off.
 
 1. On a supported RTX GPU, set **NVIDIA Reflex Low Latency** to **On** or **On + Boost**. Leave **SeparateHUD** enabled.
 2. In **Settings → Graphics**, enable **NVIDIA Reflex 2 (Frame Warp)** below **NVIDIA DLAA** and click **Save**.
@@ -21,11 +21,9 @@ Frame Warp uses a more recent camera rotation to update the view just before it 
 
 Frame Warp is experimental and off by default. You can pair it with fixed or Dynamic **DLSS Frame Generation** through the mod’s unofficial integration. FSR and XeSS frame generation suspend Frame Warp. Corrections pause in menus and magnified scopes.
 
-### Smoother turns and steadier frame pacing
+### DLSS Dynamic frame pacing
 
-- Reduced jitter when slowly panning left and right, especially when mouse movement arrives in uneven steps.
-- Improved how Frame Warp handles nearby scenery so the weapon and HUD stay steadier as the background moves.
-- Smoothed frame spacing when DLSS Dynamic changes multipliers and shortened recovery after a stutter.
+DLSS Dynamic now spaces frames more evenly when switching between multipliers, such as 2x and 3x. Frame pacing also settles sooner after a stutter.
 
 ### FPS and input delay in one place
 
