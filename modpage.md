@@ -4,11 +4,13 @@
 
 **Version 1.2.0** · SPT 5.0.x and 4.1.x · Windows x64 · Client only · Experimental
 
+> **Check compatibility before installing the mod.**
+>
+> [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip), extract the entire ZIP into its own folder and run `NativeFrameGen-Checker.exe`. Select the GPU Tarkov uses to see which features and multipliers your system supports. You can run the checker without SPT or the mod installed.
+
 Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** frame generation to **Settings → Graphics**. You can keep your preferred upscaler, use **NVIDIA DLAA** at native resolution or try **NVIDIA Reflex 2 (Frame Warp)** on a compatible RTX setup.
 
 #### Which file do I need?
-
-**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
 
 | Your SPT install | Download | Target build |
 | --- | --- | --- |
@@ -16,8 +18,6 @@ Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** fra
 | **4.1.x** | [NativeFrameGen-1.2.0-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0-SPT-4.1.x.zip) | SPT 4.1.7 · EFT 40743 |
 
 Install **one mod ZIP**. The two clients use different versions of Unity and BepInEx. Both builds include the required frame generation libraries and NVIDIA’s Frame Warp runtime. Keep the checker outside your SPT plugins folder.
-
-**Check in game** means the checker needs more information from Tarkov, such as the DLSS mode used for DLAA. **Unverified** means the check couldn’t finish. Extract the full ZIP with its `runtimes` folder and check your GPU driver.
 
 #### What changed in 1.2.0?
 
@@ -44,9 +44,17 @@ Frame generation runs in local raids, including magnified scopes, inventory, loo
 
 ### Installation
 
+#### Check compatibility first
+
+1. [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip) and extract it outside your SPT folder. Keep the `runtimes` folder next to the EXE.
+2. Run `NativeFrameGen-Checker.exe`. If you have multiple graphics cards, select the one Tarkov uses.
+3. Look for **Available** next to the feature you want to use. **Unavailable** means a requirement is missing. **Check in game** means Tarkov must confirm support. If you see **Unverified**, check that you extracted the entire ZIP and that your graphics driver is up to date.
+
+Use **Copy report** to share your results when asking for help.
+
 #### Install or update
 
-1. Close the game. Extract the matching ZIP into the SPT folder containing `EscapeFromTarkov.exe`.
+1. Close the game. Extract the **mod ZIP for your SPT version** into the folder containing `EscapeFromTarkov.exe`.
 2. Check that `BepInEx/plugins/NativeFrameGen/` contains `NativeFrameGen.dll` and the `FrameWarp` subfolder. Keep all ten files in their original locations. Leave Tarkov on DirectX 11. The mod uses DirectX 12 internally and requires a GPU with feature level 12_0.
 3. Open **Settings → Graphics**. Choose **Borderless** or **Windowed**, use **SDR** and enable **AMD FSR 3.0** or **NVIDIA DLSS** upscaling.
 4. Find **Frame Generation** below **AMD FSR 3.0**. Select a mode and click **Save**. For **Intel XeSS**, set **NVIDIA Reflex** to **Off** if available.
