@@ -12,7 +12,7 @@ if (-not $vs) { throw 'Install Visual Studio C++ x64 tools.' }
 Push-Location -LiteralPath $PSScriptRoot
 try {
     . .\Sdk.ps1
-    # Optional, local-only dependency. Keep it out of release staging.
+    # The same signed runtime is used for tests, packaging and local deployment.
     if ($FrameWarpRuntime) {
         $signature = Get-AuthenticodeSignature -LiteralPath $FrameWarpRuntime
         if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike 'CN=NVIDIA Corporation,*' -or
@@ -89,13 +89,28 @@ try {
                  '.\artifacts\NativeFrameGen.Bridge.dll', $amd, '.\AMD-LICENSE.md',
                  $nvidia, (Join-Path $ngx 'NVIDIA-LICENSE.txt'), $xeLicense) + $xeRuntimes
     Copy-Item -LiteralPath $outputs -Destination $stage -Force
-    if (Get-ChildItem -LiteralPath .\artifacts\release\BepInEx -Filter nvngx_latewarp.dll -Recurse -File) {
-        throw 'Remove the optional Frame Warp runtime from release staging before packaging.'
-    }
-    Compress-Archive -LiteralPath .\artifacts\release\BepInEx -DestinationPath .\artifacts\NativeFrameGen.zip -Force
+    # Package only this build's files. Stale DLLs in staging must never enter the ZIP.
+    $archivePath = Join-Path $PSScriptRoot 'artifacts\NativeFrameGen.zip'
+    $stream = [IO.File]::Create($archivePath)
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $prefix = 'BepInEx/plugins/NativeFrameGen'
+            foreach ($file in $outputs) {
+                $name = Split-Path -Leaf $file
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $stage $name), "$prefix/$name")
+            }
+            if ($FrameWarpRuntime) {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $zip, $FrameWarpRuntime, "$prefix/FrameWarp/nvngx_latewarp.dll")
+            } else {
+                Write-Warning 'Building without Frame Warp. Supply -FrameWarpRuntime for the complete release ZIP.'
+            }
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
     $version = [Reflection.AssemblyName]::GetAssemblyName("$stage\NativeFrameGen.dll").Version.ToString(3)
     $package = "$PSScriptRoot\artifacts\NativeFrameGen-$version.zip"
-    Copy-Item -LiteralPath .\artifacts\NativeFrameGen.zip -Destination $package -Force
+    Copy-Item -LiteralPath $archivePath -Destination $package -Force
     Write-Output "Built $package"
     # RTSS owns these per-application settings. Keep them out of the game and -Deploy.
     Compress-Archive -LiteralPath .\Compatibility\RTSS\EscapeFromTarkov.exe.cfg, .\Compatibility\RTSS\README.txt -DestinationPath .\artifacts\NativeFrameGen-RTSS.zip -Force

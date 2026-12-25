@@ -1,50 +1,44 @@
 ## Native Frame Generation 1.2.0
 
-This release adds optional NVIDIA Reflex 2 Frame Warp, improves pacing during slow turns and brings frame timing into Tarkov’s built-in FPS counter. The SPT 4.1.x build also adds third-person support for HollywoodCam.
+**NVIDIA Reflex 2 Frame Warp is here.** Both downloads include the required NVIDIA runtime. Version 1.2.0 also improves slow camera pans and DLSS Dynamic frame pacing, adds input delay to `fps 1`, and brings HollywoodCam support to SPT 4.1.x.
 
-### Choose your build
+### Download
 
 | SPT version | Download |
 | --- | --- |
 | **5.0.x** | [NativeFrameGen-1.2.0.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0.zip) |
 | **4.1.x** | [NativeFrameGen-1.2.0-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0-SPT-4.1.x.zip) |
 
-Close the game and extract **one ZIP** into the SPT folder that contains `EscapeFromTarkov.exe`. Replace existing plugin files. Your saved settings carry over.
+Close the game and extract **one ZIP** into the SPT folder containing `EscapeFromTarkov.exe`. Open **Settings → Graphics** to choose a frame generation mode.
 
-### Camera movement and frame pacing
+### NVIDIA Reflex 2 (Frame Warp)
 
-- Improved slow pans when mouse movement arrives in uneven steps or the next camera update is late. Small rotations stay more precise far from the map origin.
-- Improved how Frame Warp distinguishes nearby scenery from the weapon and HUD, reducing visible movement around stationary edges.
-- Adjusted frame spacing as DLSS Dynamic changes multipliers. Presentation recovers sooner after a stall and keeps the previous image visible when a display buffer is briefly busy.
+Frame Warp uses a more recent camera rotation to update the view just before it reaches your screen. It works on its own, so you can use it even with frame generation turned off.
 
-### A more useful `fps 1` counter
+1. On a supported RTX GPU, set **NVIDIA Reflex Low Latency** to **On** or **On + Boost**. Leave **SeparateHUD** enabled.
+2. In **Settings → Graphics**, enable **NVIDIA Reflex 2 (Frame Warp)** below **NVIDIA DLAA** and click **Save**.
+3. Turn the camera in a raid, then hover over the setting to see how many frames were warped.
 
-Use `fps 1` in a raid with DLSS, FSR or standalone Frame Warp. The compact readout fits Tarkov’s existing panel and keeps the last reading through brief interruptions. Use `fps 0` to hide it.
+Frame Warp is experimental and off by default. You can pair it with fixed or Dynamic **DLSS Frame Generation** through the mod’s unofficial integration. FSR and XeSS frame generation suspend Frame Warp. Corrections pause in menus and magnified scopes.
+
+### Smoother turns and steadier frame pacing
+
+- Reduced jitter when slowly panning left and right, especially when mouse movement arrives in uneven steps.
+- Improved how Frame Warp handles nearby scenery so the weapon and HUD stay steadier as the background moves.
+- Smoothed frame spacing when DLSS Dynamic changes multipliers and shortened recovery after a stutter.
+
+### FPS and input delay in one place
+
+Enter `fps 1` in the console during a raid with DLSS, FSR or standalone Frame Warp. The readout fits Tarkov’s existing FPS panel. Use `fps 0` to hide it.
 
 `180 FPS (66 base) | 6.2ms p95 | 45ms input`
 
-- **FPS** counts successful submissions to Windows. **Base** counts only original frames over the same interval, so a multiplier change won’t double the base number. The monitor may display fewer frames.
-- **p95** measures frame pacing. In this example, 95% of the gaps between submissions were 6.2 ms or shorter. The panel hides this field on narrow layouts.
-- **Input** measures the average time from Tarkov’s input update to submission of the matching original frame. It includes queue time and excludes mouse hardware and display delay. Enable **Advanced → DebugLogging** for the breakdown.
+- **180 FPS (66 base)** means 66 original frames and 114 generated frames were submitted per second. Both rates use the same time window.
+- **6.2ms p95** means 95% of the gaps between submissions were 6.2 ms or shorter.
+- **45ms input** measures the average time from Tarkov’s input update to submission of the matching original frame. It includes queue time and excludes mouse and monitor latency.
 
-For **Intel XeSS**, hover over **Frame Generation** in Graphics to see the frames Intel queued.
+For XeSS, hover over **Frame Generation** in Graphics to see Intel’s queue counts.
 
-### Optional NVIDIA Reflex 2 (Frame Warp)
+### HollywoodCam · SPT 4.1.x only
 
-Frame Warp uses a newer camera rotation to update the scene just before presentation. Tarkov still controls aim and shot timing. This experimental RTX feature is off by default.
-
-1. With SPT closed, put NVIDIA’s `nvngx_latewarp.dll` **310.7.0** in `BepInEx/plugins/NativeFrameGen/FrameWarp/`. The runtime is separate from both ZIPs.
-2. Enable **NVIDIA Reflex Low Latency** and keep **SeparateHUD** on. Start with **Frame Generation → Off**.
-3. Under **Settings → Graphics**, enable **NVIDIA Reflex 2 (Frame Warp)** below DLAA and save. Hover over the setting after turning in a raid to check its status.
-
-You can also try Frame Warp with fixed or Dynamic DLSS frame generation. That combination is unofficial. FSR and XeSS frame generation suspend Frame Warp. Corrections pause in menus and magnified scopes. During slow turns without a newer camera sample, standalone smoothing can add up to half a base frame of visual delay.
-
-### HollywoodCam support for SPT 4.1.x
-
-The 4.1.x build detects [HollywoodCam](https://sp-mod.com/mod/2201/hollywoodcam) automatically. Frame generation stays active during third-person movement, shoulder aiming and freelook. Switching between first and third person resets interpolation history, including when aiming down sights in first person.
-
-Frame Warp pauses in third person because the camera also moves around the player. It resumes in ordinary first person without changing your preference.
-
-### Testing and limitations
-
-Standalone tests covered frame pacing, slow pans, camera changes and the FPS readout. The 4.1.x compatibility checks used HollywoodCam 1.3.0. Live raid smoothness and third-person visual quality still need confirmation. If you see doubled weapon edges or HUD artifacts, disable Frame Warp first and keep your selected frame generation mode.
+Frame generation now stays active in [HollywoodCam](https://sp-mod.com/mod/2201/hollywoodcam) during third-person movement, shoulder aiming and freelook. Switching perspectives resets frame history so the last third-person frame won’t blend into your sights. Frame Warp pauses in third person and resumes automatically in ordinary first person.

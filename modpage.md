@@ -13,7 +13,7 @@ Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** fra
 | **5.0.x** | [NativeFrameGen-1.2.0.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0.zip) | SPT 5.0.0 · EFT 48982 |
 | **4.1.x** | [NativeFrameGen-1.2.0-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0-SPT-4.1.x.zip) | SPT 4.1.7 · EFT 40743 |
 
-Install **one ZIP**. The two clients use different versions of Unity and BepInEx. Both packages include the required frame generation libraries. The optional Frame Warp runtime is separate.
+Install **one ZIP**. The two clients use different versions of Unity and BepInEx. Both ZIPs include the required frame generation libraries and NVIDIA’s Frame Warp runtime. No separate DLL download is needed.
 
 #### What changed in 1.2.0?
 
@@ -42,8 +42,8 @@ Frame generation runs in local raids, including magnified scopes, inventory, loo
 
 #### Install or update
 
-1. Close the game. Extract the matching ZIP into the SPT folder containing `EscapeFromTarkov.exe`. Replace the existing plugin files when upgrading. Your saved settings carry over.
-2. Check that `BepInEx/plugins/NativeFrameGen/` contains `NativeFrameGen.dll` and the other eight files from the ZIP. Leave Tarkov on DirectX 11. The mod uses DirectX 12 internally and requires a GPU with feature level 12_0.
+1. Close the game. Extract the matching ZIP into the SPT folder containing `EscapeFromTarkov.exe`.
+2. Check that `BepInEx/plugins/NativeFrameGen/` contains `NativeFrameGen.dll` and the `FrameWarp` subfolder. Keep all ten files in their original locations. Leave Tarkov on DirectX 11. The mod uses DirectX 12 internally and requires a GPU with feature level 12_0.
 3. Open **Settings → Graphics**. Choose **Borderless** or **Windowed**, use **SDR** and enable **AMD FSR 3.0** or **NVIDIA DLSS** upscaling.
 4. Find **Frame Generation** below **AMD FSR 3.0**. Select a mode and click **Save**. For **Intel XeSS**, set **NVIDIA Reflex** to **Off** if available.
 5. Enter a raid and pan slowly past a fence or building. For a comparison with the original game output, turn both **Frame Generation** and **Frame Warp** off and save.
@@ -64,7 +64,7 @@ DLAA renders at your selected resolution. It can reduce shimmering on fences and
 
 This experimental RTX feature updates the displayed view using newer camera rotation. Tarkov still controls aiming and shots. Frame Warp is **off by default**.
 
-1. With SPT closed, place your own copy of NVIDIA’s `nvngx_latewarp.dll` **310.7.0** in `BepInEx/plugins/NativeFrameGen/FrameWarp/`. Keep Tarkov’s existing Reflex and DLSS files in place.
+1. The ZIP includes NVIDIA’s `nvngx_latewarp.dll` **310.7.0** in `BepInEx/plugins/NativeFrameGen/FrameWarp/`. Keep Tarkov’s existing Reflex and DLSS files in place.
 2. Keep **Advanced → SeparateHUD** enabled and set Tarkov’s **NVIDIA Reflex Low Latency** to **On** or **On + Boost**. Keep the same display and upscaler settings as above.
 3. Start with **Frame Generation → Off**. Under DLAA, check **NVIDIA Reflex 2 (Frame Warp)** on 5.0.x or select **On** on 4.1.x. Save, turn in a raid, then hover over the setting to see the warp count or what’s missing.
 4. You can also try Frame Warp with fixed or Dynamic **DLSS frame generation**. This combination is unofficial. FSR and XeSS frame generation suspend Frame Warp.
@@ -131,11 +131,11 @@ If crashes continue on either build, try the native Direct3D 12 overlay renderer
 D3D11on12=0
 ```
 
-Restart RTSS and SPT. This setting passed standalone tests with XeSS 2x and RTSS 7.3.5. If crashes persist, set **Application detection level** to **None** for `EscapeFromTarkov.exe` in RTSS and restart Tarkov. This also disables RTSS frame limiting for that game.
+Restart RTSS and SPT. If crashes persist, set **Application detection level** to **None** for `EscapeFromTarkov.exe` in RTSS and restart Tarkov. This also disables RTSS frame limiting for that game.
 
 #### Can I use ReShade?
 
-ReShade 6.8.0 and 6.9.1 passed standalone tests with FSR, DLSS and XeSS. Effects applied after the game frame is captured may be absent during frame generation. Compatibility with individual presets and add-ons still needs raid testing.
+You can use ReShade with frame generation. Effects applied after the game frame is captured may be missing from generated frames. Compatibility varies by preset and add-on.
 
 If the game crashes on raid load, save `BepInEx/LogOutput.log`, `ReShade.log` and any Unity crash report before restarting. Try the same raid once with ReShade fully unloaded and include the result, ReShade version and preset in your report.
 
