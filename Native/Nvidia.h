@@ -1,5 +1,6 @@
 #pragma once
 #include "Bridge.h"
+#include "CameraHistory.h"
 #include <d3d12.h>
 #include <DirectXMath.h>
 #include <algorithm>
@@ -16,10 +17,12 @@ class Nvidia {
     ID3D12Device* device{};
     NVSDK_NGX_Parameter* params{};
     NVSDK_NGX_Handle* feature{};
-    std::wstring directory, data;
-    const wchar_t* path{};
+    std::wstring directory, warpDirectory, data;
+    const wchar_t* paths[2]{};
     NVSDK_NGX_FeatureCommonInfo info{};
-    DirectX::XMFLOAT4X4 previous{};
+    static constexpr NVSDK_NGX_ProjectIdDescription project{
+        "fef92c14-8754-4887-90b6-408eeee343f0", NVSDK_NGX_ENGINE_TYPE_UNITY, "6000.5.7f1"};
+    CameraHistory cameraHistory;
     NVSDK_NGX_DLSSG_Opt_Eval_Params camera{};
 
     static void check(NVSDK_NGX_Result code, const char* operation) {
@@ -35,11 +38,6 @@ class Nvidia {
         DirectX::XMStoreFloat4x4(&matrix, value);
         memcpy(dst, &matrix, sizeof(matrix));
     }
-    static DirectX::XMMATRIX load(const float* values) {
-        DirectX::XMFLOAT4X4 matrix;
-        memcpy(&matrix, values, sizeof(matrix));
-        return DirectX::XMLoadFloat4x4(&matrix);
-    }
 
 public:
     Nvidia() = default;
@@ -51,22 +49,27 @@ public:
         if (device) NVSDK_NGX_D3D12_Shutdown1(device);
     }
 
-    int initialize(HMODULE runtime, ID3D12Device* gpu) {
+    int initialize(HMODULE runtime, ID3D12Device* gpu, HMODULE warp = nullptr) {
         wchar_t filename[32768];
-        DWORD length = runtime ? GetModuleFileNameW(runtime, filename, _countof(filename)) : 0;
-        if (!length || length >= _countof(filename))
-            throw std::runtime_error("Missing NVIDIA Frame Generation runtime");
-        directory = std::filesystem::path(filename).parent_path().wstring();
-        path = directory.c_str();
-        info.PathListInfo = {&path, 1};
-        length = GetEnvironmentVariableW(L"LOCALAPPDATA", filename, _countof(filename));
+        auto folder = [&](HMODULE module) {
+            DWORD length = GetModuleFileNameW(module, filename, _countof(filename));
+            if (!length || length >= _countof(filename))
+                throw std::runtime_error("Missing NVIDIA runtime");
+            return std::filesystem::path(filename).parent_path().wstring();
+        };
+        unsigned count = 0;
+        if (warp) paths[count++] = (warpDirectory = folder(warp)).c_str();
+        if (runtime) paths[count++] = (directory = folder(runtime)).c_str();
+        info.PathListInfo = {paths, count};
+        DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", filename, _countof(filename));
         if (!length || length >= _countof(filename))
             throw std::runtime_error("Cannot locate NVIDIA application data folder");
         data = (std::filesystem::path(filename) / L"NativeFrameGen" / L"NGX").wstring();
         std::filesystem::create_directories(data);
-        check(NVSDK_NGX_D3D12_Init_with_ProjectID("fef92c14-8754-4887-90b6-408eeee343f0",
-            NVSDK_NGX_ENGINE_TYPE_UNITY, "6000.5.7f1", data.c_str(), gpu, &info), "initialization");
+        check(NVSDK_NGX_D3D12_Init_with_ProjectID(project.ProjectId, project.EngineType,
+            project.EngineVersion, data.c_str(), gpu, &info), "initialization");
         device = gpu;
+        if (!runtime) return 1;
         check(NVSDK_NGX_D3D12_GetCapabilityParameters(&params), "capability query");
         int available = 0;
         check(params->Get(NVSDK_NGX_Parameter_FrameGeneration_Available, &available), "availability");
@@ -74,6 +77,20 @@ public:
         unsigned extra = 1;
         if (NVSDK_NGX_FAILED(params->Get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, &extra))) extra = 1;
         return 1 + int(std::clamp(extra, 1u, unsigned(MaxMultiplier - 1)));
+    }
+
+    void require(IDXGIAdapter* adapter, NVSDK_NGX_Feature id) const {
+        NVSDK_NGX_FeatureDiscoveryInfo query{};
+        query.SDKVersion = NVSDK_NGX_Version_API;
+        query.FeatureID = id;
+        query.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
+        query.Identifier.v.ProjectDesc = project;
+        query.ApplicationDataPath = data.c_str();
+        query.FeatureInfo = &info;
+        NVSDK_NGX_FeatureRequirement requirements{};
+        check(NVSDK_NGX_D3D12_GetFeatureRequirements(adapter, &query, &requirements), "Frame Warp support query");
+        if (requirements.FeatureSupported != NVSDK_NGX_FeatureSupportResult_Supported)
+            throw std::runtime_error("Frame Warp unavailable on this adapter or driver");
     }
 
     void create(ID3D12GraphicsCommandList* list, UINT w, UINT h, UINT rw, UINT rh) {
@@ -108,18 +125,13 @@ public:
         // Unity's view looks down -Z. Use +Z forward like the camera basis
         // above, preserving the full GPU projection (including lens offsets).
         const auto flip = XMMatrixScaling(1,1,-1);
-        const auto projection = flip * load(frame.projection);
-        const auto current = load(frame.view) * flip * projection;
-        const auto inverse = XMMatrixInverse(nullptr, current);
-        if (XMMatrixIsNaN(inverse) || XMMatrixIsInfinite(inverse))
-            throw std::runtime_error("Invalid unjittered camera transform");
-        const auto relative = reset ? XMMatrixIdentity() : inverse * XMLoadFloat4x4(&previous);
+        const auto projection = flip * CameraHistory::load(frame.projection);
+        const auto relative = cameraHistory.advance(frame, reset);
         store(camera.cameraViewToClip, projection);
         store(camera.clipToCameraView, XMMatrixInverse(nullptr, projection));
         store(camera.clipToLensClip, XMMatrixIdentity());
         store(camera.clipToPrevClip, relative);
         store(camera.prevClipToClip, XMMatrixInverse(nullptr, relative));
-        XMStoreFloat4x4(&previous, current);
     }
 
     void evaluate(ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resource* depth,

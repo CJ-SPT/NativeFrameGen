@@ -5,6 +5,10 @@ $ErrorActionPreference = 'Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $GameRoot 'BepInEx\core\Mono.Cecil.dll'))
 $unity = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\UnityEngine.CoreModule.dll'))
 $stack = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\RenderStack.dll'))
+$eft = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\Assembly-CSharp.dll'))
+$ui = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\UnityEngine.UI.dll'))
+$canvas = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\UnityEngine.UIModule.dll'))
+$tmp = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Join-Path $GameRoot 'BepInEx\interop\Unity.TextMeshPro.dll'))
 $plugin = [Mono.Cecil.AssemblyDefinition]::ReadAssembly((Resolve-Path -LiteralPath $Client).Path)
 try {
     $version = $plugin.Name.Version.ToString(3)
@@ -20,9 +24,39 @@ try {
         }
     }
 
+    $counter = $eft.MainModule.GetType('EFT.UI.TMP_FPSCounter')
+    $update = $eft.MainModule.GetType('EFT.InputSystem.InputManager').Methods.Where({
+        $_.Name -eq 'Update' -and !$_.Parameters.Count
+    })[0]
+    if (!$update -or !$update.Body.Instructions.Where({$_.Operand.Name -eq 'il2cpp_runtime_invoke'}).Count) {
+        throw 'The EFT input update is unavailable.'
+    }
+    $label = $counter.Properties.Where({$_.Name -eq '_fpsCounterLabel'})[0]
+    if ($label.PropertyType.FullName -ne 'TMPro.TextMeshProUGUI' -or !$label.GetMethod.IsPublic -or
+        !$label.SetMethod.IsPublic -or !$label.SetMethod.Body.Instructions.Where({$_.Operand.Name -eq 'WriteReference'}).Count -or
+        !$label.GetMethod.Body.Instructions.Where({$_.Operand.Name -eq 'Il2CppObjectBaseToPtrNotNull'}).Count) {
+        throw 'The EFT fps 1 label is unavailable.'
+    }
+    foreach ($field in '_layoutElement','_fpsMaxCounterLabel') {
+        $property = $counter.Properties.Where({$_.Name -eq $field})[0]
+        if (!$property.GetMethod.IsPublic -or !$property.GetMethod.Body.Instructions.Where({$_.Operand.Name -eq 'Il2CppObjectBaseToPtrNotNull'}).Count) {
+            throw "No native fps 1 binding for $field."
+        }
+    }
+
     # Restored members can compile but call unregistered internal calls at runtime.
     # Require the precise overloads used in the capture path to be native IL2CPP members.
     $required = @('UnityEngine.Camera::get_nonJitteredProjectionMatrix','UnityEngine.Camera::get_worldToCameraMatrix',
+                  'EFT.UI.PreloaderUI::get_FPSCounter','EFT.UI.TMP_FPSCounter::get_Active',
+                  'UnityEngine.Canvas::get_rootCanvas','UnityEngine.Canvas::get_scaleFactor',
+                  'UnityEngine.UI.Graphic::get_canvas','UnityEngine.RectTransform::get_rect','UnityEngine.Rect::get_width',
+                  'UnityEngine.UI.LayoutElement::set_ignoreLayout','UnityEngine.UI.LayoutElement::set_minWidth',
+                  'UnityEngine.UI.LayoutElement::get_minWidth','TMPro.TMP_Text::set_maxVisibleCharacters',
+                  'TMPro.TMP_Text::set_fontSize','TMPro.TMP_Text::get_fontSize','TMPro.TMP_Text::get_rectTransform',
+                  'TMPro.TMP_Text::get_text','TMPro.TMP_Text::set_text','TMPro.TMP_Text::GetPreferredValues',
+                  'TMPro.TMP_Text::set_textWrappingMode','TMPro.TMP_Text::set_enableAutoSizing',
+                  'TMPro.TMP_Text::set_overflowMode','TMPro.TMP_Text::get_overflowMode',
+                  'UnityEngine.UI.LayoutElement::get_preferredWidth','UnityEngine.UI.LayoutElement::set_preferredWidth',
                   'UnityEngine.GL::GetGPUProjectionMatrix','UnityEngine.SystemInfo::get_graphicsDeviceVendorID',
                   'UnityEngine.SystemInfo::get_graphicsDeviceID','UnityEngine.Graphics::SetRenderTarget','UnityEngine.Graphics::ExecuteCommandBuffer',
                   'UnityEngine.QualitySettings::get_activeColorSpace','UnityEngine.GL::IssuePluginEvent',
@@ -58,7 +92,14 @@ try {
             throw 'The manager may not have a camera yet. Check the Unity camera directly.'
         }
         if ($name -notin $required) { continue }
-        $assembly = if ($ref.DeclaringType.Scope.Name -eq 'RenderStack') { $stack } else { $unity }
+        $assembly = switch ($ref.DeclaringType.Scope.Name) {
+            'RenderStack' { $stack }
+            'Assembly-CSharp' { $eft }
+            'UnityEngine.UI' { $ui }
+            'UnityEngine.UIModule' { $canvas }
+            'Unity.TextMeshPro' { $tmp }
+            default { $unity }
+        }
         $type = $assembly.MainModule.GetType($ref.DeclaringType.FullName)
         $method = $type.Methods.Where({$_.FullName -eq $ref.FullName})[0]
         if (!$method -or !$method.HasBody -or
@@ -71,8 +112,12 @@ try {
     foreach ($name in $required) {
         if (!$seen[$name]) { throw "Graphics method missing from client: $name" }
     }
-    Write-Output "PASS: verified $count Unity and RenderStack overloads for capture and DLAA."
+    Write-Output "PASS: verified $count EFT, Unity and RenderStack overloads for fps 1, capture and DLAA."
 } finally {
+    $canvas.Dispose()
+    $tmp.Dispose()
+    $ui.Dispose()
+    $eft.Dispose()
     $plugin.Dispose()
     $stack.Dispose()
     $unity.Dispose()

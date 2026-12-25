@@ -19,18 +19,24 @@ using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
-[BepInPlugin(Id, "Native Frame Generation", "1.1.1")]
+[BepInPlugin(Id, "Native Frame Generation", "1.2.0")]
 [BepInDependency("com.sptushonka.core", "5.0.0")]
 public sealed class Plugin : BasePlugin
 {
     private const string Id = "com.cj.nativeframegen";
     private ConfigEntry<bool> _hud = null!;
+    private ConfigEntry<bool> _warp = null!;
+    private bool _warpInstalled, _warpRequested;
+    private string? _warpFailure, _warpIssue;
+    private WarpStats _lastWarp;
+    private float _warpReport;
     private ConfigEntry<bool> _debugLogging = null!;
     private ConfigEntry<int> _targetFps = null!;
     private ModeSetting _mode = null!;
     private GenerationMode _current;
     private GraphicsMenu? _menu;
     private readonly FrameFeedback _feedback = new();
+    private RaidCounter? _counter;
     private Dlaa? _dlaa;
     private Bridge? _bridge;
     private Capture? _capture;
@@ -52,6 +58,7 @@ public sealed class Plugin : BasePlugin
     public override void Load()
     {
         if (Application.isBatchMode) return;
+        _counter = new RaidCounter(Log);
         int max = 0;
         try
         {
@@ -95,8 +102,12 @@ public sealed class Plugin : BasePlugin
                          SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
         var harmony = new Harmony(Id);
         if (offerDlaa) _dlaa = new Dlaa(dlaa, _debugLogging, Log);
-        _menu = new GraphicsMenu(_mode, choices, Log, _sdr, _debugLogging, dlaa, _dlaa, _targetFps, _feedback);
+        _warp = Availability.BindWarp(Config);
+        _warpInstalled = offerDlaa && Bridge.HasWarpFile;
+        _menu = new GraphicsMenu(_mode, choices, Log, _sdr, _debugLogging, dlaa, _dlaa, _targetFps, _feedback,
+            _warp, _hud, _warpInstalled);
         _menu.Install(harmony);
+        InputTiming.Install(harmony, Log);
         _dlaa?.Install(harmony);
         var driver = AddComponent<FrameDriver>();
         driver.Owner = this;
@@ -114,6 +125,7 @@ public sealed class Plugin : BasePlugin
     // until the raid ends or its configuration changes, regardless of gap length.
     private void PauseCapture(string state)
     {
+        if (_capture != null && !_current.IsIntel()) _counter?.Refresh(null, Time.realtimeSinceStartup);
         _capture?.Pause();
         _pendingFormat = null;
         _jitter = null;
@@ -142,14 +154,17 @@ public sealed class Plugin : BasePlugin
         _prepared = -1;
         try
         {
-            if (_current != _mode.Value)
+            if (_current != _mode.Value || _warpRequested != _warp.Value)
             {
                 Stop();
+                _warpRequested = _warp.Value;
+                _warpFailure = _warpIssue = null;
+                _feedback.WarpStatus = "";
                 _reflexWarning = false;
                 _failed = false;
                 _current = _mode.Value;
             }
-            if (_current == GenerationMode.Off)
+            if (_current == GenerationMode.Off && (!_warpRequested || _warpFailure != null))
             {
                 Waiting("Frame generation off.");
                 return;
@@ -169,9 +184,10 @@ public sealed class Plugin : BasePlugin
                 Waiting(displayIssue);
                 return;
             }
-            if (_current.IsIntel() && SystemInfo.graphicsDeviceVendorID == 0x10de &&
+            bool reflexOn = (_current.IsIntel() || _warpRequested) && SystemInfo.graphicsDeviceVendorID == 0x10de &&
                 EFT.UI.ItemUiContext.Instance?.SettingsManager?.Graphics?.Settings?.NVidiaReflex is { } reflex &&
-                reflex.Value != EFT.Settings.Graphics.ENvidiaReflexMode.Off)
+                reflex.Value != EFT.Settings.Graphics.ENvidiaReflexMode.Off;
+            if (_current.IsIntel() && reflexOn)
             {
                 Stop();
                 if (!_reflexWarning) Log.LogWarning(Availability.ReflexIssue);
@@ -180,6 +196,24 @@ public sealed class Plugin : BasePlugin
                 return;
             }
             _reflexWarning = false;
+            bool warp = false;
+            if (_warpRequested)
+            {
+                var issue = _warpFailure ?? Availability.WarpIssue(_current, _dlaa != null, _warpInstalled, _hud.Value, reflexOn);
+                if (issue != _warpIssue)
+                {
+                    if (issue != null) Log.LogWarning($"Frame Warp inactive. {issue}");
+                    _feedback.WarpStatus = issue ?? "";
+                    _warpIssue = issue;
+                }
+                warp = issue == null;
+                if (!warp && _current == GenerationMode.Off)
+                {
+                    Stop();
+                    Waiting(issue!);
+                    return;
+                }
+            }
             if (!Application.isFocused)
             {
                 PauseCapture("Waiting for the game to regain focus.");
@@ -221,7 +255,7 @@ public sealed class Plugin : BasePlugin
                 PauseCapture("Waiting for stable camera dimensions.");
                 return;
             }
-            var format = new CaptureFormat(w, h, size.x, size.y, dlss != null, _hud.Value);
+            var format = new CaptureFormat(w, h, size.x, size.y, dlss != null, _hud.Value, warp);
             // A camera switch can report a temporary input size for one frame.
             // Don't submit mismatched textures or rebuild until the change persists.
             if (_capture != null && _capture.Format != format && _pendingFormat != format)
@@ -247,6 +281,13 @@ public sealed class Plugin : BasePlugin
                 if (_debugLogging.Value)
                     Log.LogInfo($"Starting {_current} capture, {size.x}x{size.y} to {w}x{h}, separate HUD {_hud.Value}.");
                 _capture.Initialize(GetForegroundWindow(), shader);
+                if (warp)
+                {
+                    _lastWarp = default;
+                    _warpReport = 0;
+                    _feedback.WarpStatus = "Ready. Waiting for a newer camera rotation.";
+                    Log.LogInfo($"NVIDIA Frame Warp initialized. Frame generation mode: {_current}.");
+                }
                 _sent = 0;
                 _startupFrames = 0;
                 _report = 0;
@@ -276,8 +317,22 @@ public sealed class Plugin : BasePlugin
                 throw new InvalidOperationException($"No completed camera frames ({stats}).");
             float now = Time.realtimeSinceStartup;
             _feedback.Observe(_current, stats, now);
+            if (!_current.IsIntel()) _counter?.Refresh(_bridge!, now, _debugLogging.Value);
+            else _counter?.Clear();
             if (_debugLogging.Value) Report(stats, now);
-            _capture.Attach(cam);
+            if (warp && now >= _warpReport)
+            {
+                var counters = _bridge!.WarpStats;
+                _warpReport = now + 1;
+                if (counters.Originals != _lastWarp.Originals || counters.Extras != _lastWarp.Extras)
+                {
+                    if (_lastWarp.Originals == 0 && _lastWarp.Extras == 0)
+                        Log.LogInfo("NVIDIA Frame Warp applied to the raid camera.");
+                    _lastWarp = counters;
+                    _feedback.WarpStatus = $"Warped this session: {counters.Originals} real and {counters.Extras} generated frames.";
+                }
+            }
+            _capture.Attach(cam, _view);
             _prepared = Time.frameCount;
             State(_view.Menu ? "Capturing in-raid menu frames." : "Capturing first-person frames.");
         }
@@ -302,6 +357,15 @@ public sealed class Plugin : BasePlugin
             string refresh = display.Hz > 0 ? $"{display.Hz} Hz" : "unknown refresh";
             if (_current == GenerationMode.DLSSDynamic && display.TargetFps > 0)
                 refresh += $", Dynamic target {display.TargetFps} FPS, latest {display.Multiplier}x";
+            if (_capture!.Format.FrameWarp)
+                refresh += $", Frame Warp evaluations this session: {_lastWarp.Originals} real + {_lastWarp.Extras} generated";
+            var timing = _bridge.Timing;
+            if (timing.Seconds > 0)
+                refresh += $", submit intervals {timing.P95Ms:F2} ms p95, {timing.LongestMs:F2} ms max";
+            if (timing.InputSamples > 0)
+                refresh += $", input to original {timing.InputToPresentMs:F2} ms over {timing.InputSamples} originals " +
+                    $"(game {timing.GameMs:F2}, render callback {timing.RenderMs:F2}, queue {timing.QueueMs:F2}, " +
+                    $"worker and pacing {timing.WorkerMs:F2} ms)";
             Log.LogInfo($"Last {seconds:F1}s on {refresh}: {input:F1} game frames/s, {real+extra:F1} submitted/s " +
                 $"({real:F1} real + {extra:F1} generated), {stats.Dropped - _previous.Dropped} dropped, {samples}. " +
                 $"Session: {stats}, scope changes {_capture!.ScopeChanges}.");
@@ -327,6 +391,14 @@ public sealed class Plugin : BasePlugin
 
     private void Fail(Exception ex)
     {
+        if (_capture?.Format.FrameWarp == true)
+        {
+            _warpFailure = _warpIssue = $"Frame Warp suspended. {ex.Message.Split('\n')[0]} Toggle Frame Warp off and on to retry.";
+            _feedback.WarpStatus = _warpFailure;
+            Log.LogWarning($"{_warpFailure} Continuing without Frame Warp.");
+            Stop();
+            return;
+        }
         _failed = true;
         _feedback.Wait(_current, $"Capture suspended. {ex.Message.Split('\n')[0]} Switch off and on to retry.");
         Log.LogError($"Frame generation suspended. Switch off and on to retry. {ex}");
@@ -335,11 +407,13 @@ public sealed class Plugin : BasePlugin
 
     private void Stop()
     {
+        _counter?.Clear();
         var old = _capture;
         _capture = null;
         _pendingFormat = null;
         _jitter = null;
         if (old == null) return;
+        if (old.Format.FrameWarp && _warpIssue == null) _feedback.WarpStatus = "";
         if (_debugLogging.Value)
             Log.LogInfo($"Closing frame generation session. {old.Stats}, scope changes {old.ScopeChanges}.");
         try { old.Dispose(); }
@@ -349,10 +423,13 @@ public sealed class Plugin : BasePlugin
     internal void Shutdown()
     {
         Stop();
+        _counter?.Dispose();
+        _counter = null;
         _menu?.Dispose();
         _menu = null;
         _dlaa?.Dispose();
         _dlaa = null;
+        InputTiming.Uninstall();
     }
 }
 

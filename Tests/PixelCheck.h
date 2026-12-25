@@ -39,6 +39,109 @@ public:
         std::swap(barrier.Transition.StateBefore,barrier.Transition.StateAfter);
         list->ResourceBarrier(1,&barrier);
     }
+    void verifyNearPan(int index, int count, int step) {
+        void* ptr{};
+        if (FAILED(row->Map(0,nullptr,&ptr))) throw std::runtime_error("Pan readback failed");
+        auto data=static_cast<const unsigned char*>(ptr);
+        // Use blue-channel energy above the dark background, including
+        // partially covered edge pixels for subpixel displacement checks.
+        auto center=[&](int anchor) {
+            double sum=0, mass=0;
+            for (int dx=-40;dx<=40;++dx) {
+                double weight=std::max(0,int(data[4*(anchor+dx)+2])-28);
+                sum+=weight*dx;
+                mass+=weight;
+            }
+            return mass>4000 ? sum/mass : -1000.;
+        };
+        int pass=step/8;
+        bool reverse=pass==1;
+        int direction=reverse ? -1 : 1;
+        step%=8;
+        int base=int(width/2)+(pass<2 ? 4*direction*step : 0);
+        double distant=center(base-96), close=center(base+96);
+        int hud=0;
+        for (int dx=-12;dx<=12;++dx) {
+            auto p=data+4*(int(width/4)+dx);
+            if (p[1]>200 && p[0]<60 && p[2]<60) ++hud;
+        }
+        double weapon=center(3*width/4);
+        D3D12_RANGE empty{};
+        row->Unmap(0,&empty);
+        // Check the measured centers against the uniform clock. The second
+        // sequence alternates 2x/3x and pans in the opposite direction.
+        double t=double(index)/count;
+        double ratio=pass==4 ? 1. : pass==5 ? 2. : pass>=2 ? 1.8 : reverse ? 2.25 : 3.;
+        auto end=[&](int n){ return n<=0 ? 0. : 4*((std::round(n*ratio)+.25)/ratio-n); };
+        double expected=step==0 ? 0 : direction*(4*(t-1)+end(step-1)*(1-t)+end(step)*t);
+        if (pass>=2) {
+            auto position=[&](int n) {
+                if (!n) return 0.;
+                if (pass==4) return .5*n;
+                const double travel=pass==3 ? -.25 : .5;
+                // First nonzero count arrives on odd inputs, centering
+                // the alternating staircase a quarter pixel ahead.
+                return travel*(std::round(n*ratio)+.25)/ratio + (pass==3 ? 0. : .25);
+            };
+            expected=(1-t)*position(std::max(step-1,0))+t*position(step);
+        }
+        int outputs=step==0 ? 1 : int(std::round(step*ratio)-std::round((step-1)*ratio));
+        printf("%s %d #%d/%d expected %+.2f far %+.2f near %+.2f weapon %+.2f HUD %d\n",
+               pass<2 ? "PAN" : "FINE",step,index,count,expected,distant,close,weapon,hud);
+        fflush(stdout);
+        double tolerance=pass<2 ? .25 : .10;
+        if (count!=outputs || hud!=25 || std::abs(weapon)>tolerance ||
+            std::abs(close-distant)>tolerance || std::abs(close-expected)>tolerance || std::abs(distant-expected)>tolerance)
+            throw std::runtime_error("Frame Warp moving walls, weapon or HUD displaced");
+    }
+    void verifyWarp(int index, int count, int frame, UINT height, int mode) {
+        if (frame>=9 && mode!=DynamicDLSS)
+            return verifyNearPan(index,count,(mode==WarpOnly ? 4 : 5)*8+frame-9);
+        if (frame>=23) return verifyNearPan(index,count,frame-23);
+        // A .012 radian yaw saturates at .006. Dynamic at integer 3x has
+        // zero rounding error and reserves a quarter for phase correction.
+        // Frame 3 has no matching pose. Hold until the original, then ease
+        // back to neutral by frame 4. Cuts and invalidations reset at once.
+        double t = double(index)/count;
+        double peak = count == 3 ? .0045 : .006;
+        double start = count == 1 ? .003 : peak*t;
+        double missed = count == 3 ? .0025 : .003;
+        double turn = frame == 1 ? start : frame == 2 ? peak :
+                      frame == 3 ? (index == count ? missed : peak) :
+                      frame == 4 ? missed*(1-t) : frame == 7 ? -start : 0;
+        if (frame >= 9) {
+            // The captured view stays still while the following pose
+            // advances. Each endpoint takes the time-weighted share of
+            // the following pose for a 2,3,2,3,2 sequence at 2.4x.
+            auto end=[](int n) {
+                return n<=0 || n==6 ? 0. : .25+.5*((std::round(n*2.4)+.25)/2.4-n);
+            };
+            int step=(frame-9)%7;
+            if (step) turn=(frame<16 ? .004 : -.004)*(end(step-1)*(1-t)+end(step)*t);
+        }
+        double expected = width/2 + height*.5*std::tan(turn)/std::tan(1.05*.5);
+        void* ptr{};
+        if (FAILED(row->Map(0,nullptr,&ptr))) throw std::runtime_error("Warp readback failed");
+        int n = 0, sum = 0, hud = 0, nearPixels = 0, leaked = 0;
+        auto data = static_cast<unsigned char*>(ptr);
+        for (UINT x=0; x<width; ++x) {
+            if (data[4*x] >= 120) { ++n; sum += x; }
+            if (data[4*x+1] >= 200 && data[4*x] < 60) hud += std::abs(int(x-width/4)) <= 12 ? 1 : -1;
+            if (data[4*x+2] >= 180 && data[4*x] < 60) {
+                int distance = std::abs(int(x)-int(3*width/4));
+                if (distance <= 10) ++nearPixels;
+                if (distance > 13) ++leaked;
+            }
+        }
+        D3D12_RANGE empty{};
+        row->Unmap(0,&empty);
+        double center = n ? double(sum)/n : -1;
+        printf("WARP %d #%d/%d expected %.2f measured %.2f HUD %d near %d leaked %d\n",
+            frame,index,count,expected,center,hud,nearPixels,leaked);
+        fflush(stdout);
+        if (std::abs(center-expected) > 1.5 || std::abs(n-129)>5 || hud != 25 || nearPixels < 19 || leaked)
+            throw std::runtime_error("Incorrect Frame Warp displacement, foreground or HUD");
+    }
     void verify(int index, int multiplier, bool fixedStride, int frame) {
         // Dynamic can submit a different number of intermediates every pair.
         const double offset = (fixedStride ? 16.0 : 8.0 * multiplier) * (frame % 6 - 1 + double(index)/multiplier);

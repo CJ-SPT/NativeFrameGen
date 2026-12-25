@@ -34,15 +34,17 @@ internal readonly record struct DlaaStatus(DlaaState State, int Width = 0, int H
 }
 
 // Only commit controls the player actually edited, even if a save completes after closing the menu.
-internal readonly record struct GraphicsEdits(GenerationMode? Mode, bool? Dlaa)
+internal readonly record struct GraphicsEdits(GenerationMode? Mode, bool? Dlaa, bool? FrameWarp)
 {
-    internal bool HasChanges => Mode.HasValue || Dlaa.HasValue;
+    internal bool HasChanges => Mode.HasValue || Dlaa.HasValue || FrameWarp.HasValue;
 
-    internal GraphicsEdits Commit(ModeSetting mode, ConfigEntry<bool> dlaa, GraphicsEdits current)
+    internal GraphicsEdits Commit(ModeSetting mode, ConfigEntry<bool> dlaa, ConfigEntry<bool> warp, GraphicsEdits current)
     {
         if (Mode is { } m) mode.Value = m;
         if (Dlaa is { } d) dlaa.Value = d;
-        return new(current.Mode == Mode ? null : current.Mode, current.Dlaa == Dlaa ? null : current.Dlaa);
+        if (FrameWarp is { } w) warp.Value = w;
+        return new(current.Mode == Mode ? null : current.Mode, current.Dlaa == Dlaa ? null : current.Dlaa,
+            current.FrameWarp == FrameWarp ? null : current.FrameWarp);
     }
 }
 
@@ -98,6 +100,24 @@ internal static class Availability
 
     internal static ConfigEntry<bool> BindDlaa(ConfigFile file) =>
         file.Bind("Graphics", "DLAA", false, DlaaDescription);
+
+    internal const string WarpDescription =
+        "Experimental. Reproject the scene toward the next raid camera rotation. Requires NVIDIA Reflex, " +
+        "SeparateHUD and the optional NVIDIA Frame Warp 310.7 runtime. Use alone or with NVIDIA DLSS frame generation. " +
+        "Combining them is unofficial and can cause artifacts. Pauses in menus and magnified scopes.";
+
+    internal static ConfigEntry<bool> BindWarp(ConfigFile file) =>
+        file.Bind("Graphics", "FrameWarp", false, WarpDescription);
+
+    internal static string? WarpIssue(GenerationMode mode, bool nvidia, bool installed, bool hud, bool reflex)
+    {
+        if (!nvidia) return "Frame Warp requires an NVIDIA RTX GPU on Direct3D 11.";
+        if (!installed) return @"Missing optional FrameWarp\nvngx_latewarp.dll (310.7) in the plugin folder. Restart after installing.";
+        if (mode == GenerationMode.FSR2x || mode.IsIntel()) return "Set Frame Generation to Off or NVIDIA DLSS for Frame Warp.";
+        if (!hud) return "Enable SeparateHUD in Native Frame Generation to use Frame Warp.";
+        if (!reflex) return "Turn on Tarkov's NVIDIA Reflex or Reflex + Boost to use Frame Warp.";
+        return null;
+    }
 
     internal static ConfigEntry<int> BindTarget(ConfigFile file) =>
         file.Bind("Graphics", "DynamicTargetFPS", 0,

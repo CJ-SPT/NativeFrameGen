@@ -16,10 +16,11 @@ namespace NativeFrameGen;
 
 internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, ManualLogSource log,
     bool sdr, ConfigEntry<bool> debugLogging, ConfigEntry<bool> dlaa, Dlaa? renderer, ConfigEntry<int> targetFps,
-    FrameFeedback feedback) : IDisposable
+    FrameFeedback feedback, ConfigEntry<bool> warp, ConfigEntry<bool> hud, bool warpInstalled) : IDisposable
 {
     private const string Title = "Frame Generation";
     private const string DlaaTitle = "NVIDIA DLAA";
+    private const string WarpTitle = "NVIDIA Reflex 2 (Frame Warp)";
     private const string DynamicDescription =
         "The mod adjusts DLSS Multi Frame Generation to match your monitor's refresh rate. " +
         "Set DynamicTargetFPS in BepInEx to choose a different target. The in-game FPS counter shows base FPS.";
@@ -39,6 +40,9 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
     private Il2CppSystem.Action? _unsubscribe;
     private SettingToggle? _dlaaRow;
     private UnityAction<bool>? _dlaaListener;
+    private SettingToggle? _warpRow;
+    private UnityAction<bool>? _warpListener;
+    private (string? Issue, bool On, bool Pending, string Status)? _warpDisplay;
     private bool? _qualitySelected;
     private (DlaaStatus Status, bool Pending, bool Enabled)? _displayed;
     internal bool ObservingDlaa => _dlaaRow != null && _qualitySelected == true;
@@ -121,6 +125,15 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
             _dlaaRow.Text.SetLabelText(DlaaTitle);
             _dlaaListener = new Action<bool>(DlaaChanged);
             _dlaaRow.Toggle.onValueChanged.AddListener(_dlaaListener);
+
+            _warpRow = tab.CreateControl<SettingToggle>(tab._toggleTemplate, tab._settingsContainer);
+            _warpRow.gameObject.name = "NativeFrameGenWarp";
+            _warpRow.transform.SetSiblingIndex(tab._currentControlIndex++);
+            _warpRow.gameObject.SetActive(true);
+            _warpRow.Text.enabled = false;
+            _warpRow.Text.SetLabelText(WarpTitle);
+            _warpListener = new Action<bool>(WarpChanged);
+            _warpRow.Toggle.onValueChanged.AddListener(_warpListener);
         }
         Refresh();
         UpdateAvailability();
@@ -144,13 +157,12 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         if (_tab == null || _row == null) return false;
         string? reason;
         bool quality = false;
-        bool reflexConflict = false;
+        bool reflexOn = false;
         try
         {
             reason = BlockReason(_tab);
-            if ((_draft.Mode ?? mode.Value).IsIntel() && SystemInfo.graphicsDeviceVendorID == 0x10de &&
-                _tab._tempSettings?.NVidiaReflex is { } reflex)
-                reflexConflict = reflex.Value != ENvidiaReflexMode.Off;
+            if (SystemInfo.graphicsDeviceVendorID == 0x10de && _tab._tempSettings?.NVidiaReflex is { } reflex)
+                reflexOn = reflex.Value != ENvidiaReflexMode.Off;
             if (_dlaaRow != null && _tab._tempSettings is { } settings)
                 quality = settings.DLSSEnabled && settings.DLSSMode.Value == EDLSSMode.Quality;
             _readFailed = false;
@@ -182,6 +194,27 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
             _qualitySelected = quality;
             _displayed = (status, pending, dlaa.Value);
         }
+        var selected = _draft.Mode ?? mode.Value;
+        if (_warpRow != null)
+        {
+            string? issue = reason ?? Availability.WarpIssue(selected, true, warpInstalled, hud.Value, reflexOn);
+            bool on = _draft.FrameWarp ?? warp.Value;
+            bool edited = _draft.FrameWarp.HasValue;
+            string message = on && !_draft.HasChanges ? feedback.WarpStatus : "";
+            if (_warpDisplay != (issue, on, edited, message))
+            {
+                _warpDisplay = (issue, on, edited, message);
+                // A saved selection can always be cleared, even after losing a dependency.
+                _warpRow.Toggle.interactable = issue == null || on;
+                _warpRow.Toggle.SetIsOnWithoutNotify(on);
+                string detail = issue ?? (edited ? "Save to apply." : message);
+                var tooltip = SettingsTooltipData.CustomText(ESettingsOption.None,
+                    detail.Length == 0 ? Availability.WarpDescription : detail + "\n" + Availability.WarpDescription);
+                tooltip.Title = WarpTitle;
+                _warpRow.SetTooltip(tooltip, _tab._tooltip);
+            }
+        }
+        bool reflexConflict = selected.IsIntel() && reflexOn;
         // Keep other backends selectable while XeSS waits for Reflex to be disabled.
         string text = reason ?? (reflexConflict ? Availability.ReflexIssue : Description);
         if (reason == null && (_draft.Mode ?? mode.Value) == GenerationMode.DLSSDynamic)
@@ -238,6 +271,22 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         catch (Exception ex) { LogError("editing NVIDIA DLAA", ex); }
     }
 
+    private void WarpChanged(bool enabled)
+    {
+        try
+        {
+            UpdateAvailability();
+            if (enabled && _warpDisplay?.Issue != null)
+            {
+                Refresh();
+                return;
+            }
+            _draft = _draft with { FrameWarp = enabled == warp.Value ? null : enabled };
+            if (_draft.HasChanges && _screen != null) _screen.SetSaveButtonActive(true);
+        }
+        catch (Exception ex) { LogError("editing NVIDIA Frame Warp", ex); }
+    }
+
     // Include our unsaved edit in EFT's existing Save/Discard prompt for this screen only.
     private static void Compare(Controller.SettingsGroups __instance, ref bool __result)
     {
@@ -290,7 +339,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
                 log.LogWarning("EFT did not finish saving. Plugin graphics settings unchanged.");
                 return;
             }
-            _draft = _savingValue.Commit(mode, dlaa, _draft);
+            _draft = _savingValue.Commit(mode, dlaa, warp, _draft);
             Refresh();
         }
         catch (Exception ex)
@@ -320,6 +369,7 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
             new Il2CppSystem.Nullable<int>(), new Il2CppSystem.Nullable<int>(), false);
         if (_dlaaRow != null)
             _dlaaRow.Toggle.SetIsOnWithoutNotify(_qualitySelected == true && (_draft.Dlaa ?? dlaa.Value));
+        if (_warpRow != null) _warpRow.Toggle.SetIsOnWithoutNotify(_draft.FrameWarp ?? warp.Value);
     }
 
     private static void Closed(SettingsScreen __instance)
@@ -332,6 +382,18 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
 
     private void Detach()
     {
+        try
+        {
+            if (_warpRow != null)
+            {
+                if (_warpListener != null) _warpRow.Toggle.onValueChanged.RemoveListener(_warpListener);
+                _warpRow.gameObject.SetActive(false);
+            }
+        }
+        catch (Exception ex) { LogError("detaching NVIDIA Frame Warp", ex); }
+        _warpRow = null;
+        _warpListener = null;
+        _warpDisplay = null;
         try
         {
             if (_dlaaRow != null)

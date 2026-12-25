@@ -4,6 +4,7 @@ namespace NativeFrameGen;
 // Count actual submissions, never the selected multiplier or evaluation calls.
 internal sealed class FrameFeedback
 {
+    internal string WarpStatus { get; set; } = "";
     private float _start = -1;
     private Stats _before;
     private GenerationMode _mode;

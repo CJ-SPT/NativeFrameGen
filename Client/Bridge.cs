@@ -30,39 +30,75 @@ internal struct DisplayStats
     public int Hz, Observed, Midpoints, TargetFps, Multiplier;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct WarpStats
+{
+    public int Originals, Extras;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct TimingStats
+{
+    public int Originals, Extras;
+    public float Seconds, P95Ms, LongestMs;
+    public int InputSamples;
+    public float InputToPresentMs;
+    public float GameMs, RenderMs, QueueMs, WorkerMs;
+
+    internal const string WidthSample = "888 FPS (888 base) | 88.8ms p95 | 888ms input";
+
+    internal readonly string CounterText(bool compact)
+    {
+        int count = Originals + Extras;
+        if (Seconds <= 0 || count <= 0) return "";
+        string input = InputSamples > 0 ? $"{InputToPresentMs:F0}ms" : "--";
+        // Both rates cover the exact same DXGI window. Never parse TMP text,
+        // a multiplier, or the independently sampled FPS of the game.
+        string fps = $"{count/Seconds:F0} FPS ({Originals/Seconds:F0} base)";
+        if (compact) return $"{fps} | {input} input";
+        return $"{fps} | {P95Ms:F1}ms p95 | {input} input";
+    }
+}
+
 // Keep loaded native modules resident for the lifetime of the game. Unity may have
 // queued a render-thread callback when the managed plugin is being torn down.
 internal sealed unsafe class Bridge
 {
-    private nint _amd, _nvidia, _intel, _latency;
+    private nint _amd, _nvidia, _intel, _latency, _warp;
     private readonly delegate* unmanaged<nint, nint, uint, uint, int> _intelMax;
     private readonly delegate* unmanaged<int, int, void> _simulation;
     private readonly delegate* unmanaged<nint, uint, int> _nvidiaMax;
     internal readonly nint Callback;
-    private readonly delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, int> _start;
-    private readonly delegate* unmanaged<int, Frame*, int> _frame;
+    private readonly delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, nint, int> _start;
+    private readonly delegate* unmanaged<int, int, Matrix4x4*, int, float, void> _lateCamera;
+    private readonly delegate* unmanaged<WarpStats> _warpStats;
+    private readonly delegate* unmanaged<int, Frame*, float, int> _frame;
     private readonly delegate* unmanaged<int, void> _pause;
     private readonly delegate* unmanaged<void> _stop;
     private readonly delegate* unmanaged<Stats> _stats;
     private readonly delegate* unmanaged<DisplayStats> _display;
+    private readonly delegate* unmanaged<TimingStats> _timing;
     private readonly delegate* unmanaged<byte*, int, void> _error;
 
     public Bridge()
     {
-        if (sizeof(Frame) != 220 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 20)
+        if (sizeof(Frame) != 220 || sizeof(Stats) != 32 || sizeof(DisplayStats) != 20 || sizeof(TimingStats) != 44)
             throw new InvalidOperationException("Native layout mismatch.");
         string dir = Path.GetDirectoryName(typeof(Bridge).Assembly.Location)!;
         var module = NativeLibrary.Load(Path.Combine(dir, "NativeFrameGen.Bridge.dll"));
         nint Find(string name) => NativeLibrary.GetExport(module, name);
         Callback = Find("NfgRender");
-        _start = (delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, int>)Find("NfgStartV4");
+        _start = (delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, nint, int>)Find("NfgStartV5");
+        _lateCamera = (delegate* unmanaged<int, int, Matrix4x4*, int, float, void>)Find("NfgLateCameraV3");
+        _warpStats = (delegate* unmanaged<WarpStats>)Find("NfgWarpStats");
         _intelMax = (delegate* unmanaged<nint, nint, uint, uint, int>)Find("NfgIntelMax");
         _simulation = (delegate* unmanaged<int, int, void>)Find("NfgSimulation");
         _nvidiaMax = (delegate* unmanaged<nint, uint, int>)Find("NfgNvidiaMax");
-        _frame = (delegate* unmanaged<int, Frame*, int>)Find("NfgFrameV2");
+        _frame = (delegate* unmanaged<int, Frame*, float, int>)Find("NfgFrameV3");
         _pause = (delegate* unmanaged<int, void>)Find("NfgPause");
         _stats = (delegate* unmanaged<Stats>)Find("NfgStats");
         _display = (delegate* unmanaged<DisplayStats>)Find("NfgDisplayV2");
+        _timing = (delegate* unmanaged<TimingStats>)Find("NfgTimingV3");
         _stop = (delegate* unmanaged<void>)Find("NfgStop");
         _error = (delegate* unmanaged<byte*, int, void>)Find("NfgError");
     }
@@ -72,7 +108,9 @@ internal sealed unsafe class Bridge
         string file = Path.Combine(Path.GetDirectoryName(typeof(Bridge).Assembly.Location)!, name);
         using var stream = File.OpenRead(file);
         if (Convert.ToHexString(SHA256.HashData(stream)) != sha256)
-            throw new InvalidDataException($"Unexpected {name}. Reinstall Native Frame Generation.");
+            throw new InvalidDataException(name == WarpFile
+                ? "Unexpected Frame Warp runtime. Install the supported NVIDIA 310.7.0 build and restart."
+                : $"Unexpected {name}. Reinstall Native Frame Generation.");
         return NativeLibrary.Load(file);
     }
 
@@ -98,23 +136,40 @@ internal sealed unsafe class Bridge
 
     public void Simulation(int session, bool begin) => _simulation(session, begin ? 1 : 0);
 
-    public int Start(GenerationMode mode, nint hwnd, Texture color, Texture depth, Texture motion, Texture? scene)
+    internal const string WarpFile = @"FrameWarp\nvngx_latewarp.dll";
+    internal static bool HasWarpFile => File.Exists(Path.Combine(Path.GetDirectoryName(typeof(Bridge).Assembly.Location)!, WarpFile));
+
+    public int Start(GenerationMode mode, nint hwnd, Texture color, Texture depth, Texture motion, Texture? scene, bool warp)
     {
+        if (warp && _warp == 0) _warp = LoadRuntime(WarpFile,
+            "4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2");
         if (mode == GenerationMode.FSR2x && _amd == 0) _amd = LoadRuntime("amd_fidelityfx_framegeneration_dx12.dll",
             "1429C91128D59A20120DD09B189A7E7DDFECF7E7B700D825BCE4C4C6E9C0D451");
         var runtime = mode.IsIntel() ? _intel : mode == GenerationMode.FSR2x ? _amd : _nvidia;
-        int id = _start(runtime, (int)mode, hwnd,
+        const int warpOnly = 11;
+        int id = _start(runtime, warp && mode == GenerationMode.Off ? warpOnly : (int)mode, hwnd,
             color.GetNativeTexturePtr(), depth.GetNativeTexturePtr(), motion.GetNativeTexturePtr(),
-            scene?.GetNativeTexturePtr() ?? 0, mode.IsIntel() ? _latency : 0);
+            scene?.GetNativeTexturePtr() ?? 0, mode.IsIntel() ? _latency : 0, warp ? _warp : 0);
         if (id == 0) throw new InvalidOperationException(Error());
         return id;
     }
 
-    public void Submit(int id, Frame frame)
+    public int Submit(int id, Frame frame, bool suppressWarp)
     {
-        int token = _frame(id, &frame);
-        if (token > 0) GL.IssuePluginEvent(Callback, token);
+        int token = _frame(id, &frame, InputTiming.AgeMs(Time.frameCount));
+        if (token > 0)
+        {
+            // A standalone output can finish before LateUpdate. Invalidate
+            // menu and scoped frames before handing them to the renderer.
+            if (suppressWarp) _lateCamera(id, token, null, 1, 0);
+            GL.IssuePluginEvent(Callback, token);
+        }
+        return token;
     }
+
+    public void LateCamera(int id, int token, Matrix4x4 view, bool valid, bool confirmed) =>
+        _lateCamera(id, token, valid ? &view : null, confirmed ? 1 : 0, Time.unscaledDeltaTime * 1000f);
+    public WarpStats WarpStats => _warpStats();
 
     public string Error()
     {
@@ -125,6 +180,7 @@ internal sealed unsafe class Bridge
 
     public Stats Stats => _stats();
     public DisplayStats Display => _display();
+    public TimingStats Timing => _timing();
     public void Pause(int id) => _pause(id);
     public void Stop() => _stop();
 }

@@ -19,6 +19,10 @@
 #include "Nvidia.h"
 #include "Intel.h"
 #include "Dynamic.h"
+#include "WarpCorrection.h"
+#include "PresentTiming.h"
+#include "PresentDeadline.h"
+#include "QueuePacing.h"
 #ifdef NFG_VERIFY_PIXELS
 #include "../Tests/PixelCheck.h"
 #endif
@@ -81,12 +85,17 @@ struct Batch {
 struct Slot {
     std::array<Image,4> images;
     std::array<Batch,2> batches;
+    std::array<ComPtr<ID3D12DescriptorHeap>,2> tables;
+    int token{};
     Frame frame{};
+    FrameTimes times{};
+    std::optional<float> cameraPhase;
     UINT presentId{};
     UINT64 ticket = 0, retire = 0;
     bool busy = false;
 };
-struct Packet { int id = 0; Frame frame{}; UINT presentId{}; };
+struct Packet { int id = 0; Frame frame{}; UINT presentId{}; FrameTimes times{}; };
+#include "FrameWarp.h"
 
 class Session {
     // Destroy the device last. DXGI wrappers may drop their device proxy on
@@ -107,6 +116,9 @@ class Session {
     std::array<Submission,32> submitted{};
     UINT lastObserved{};
     std::atomic<int> observed{}, midpoints{};
+    PresentTiming timing;
+    QueuePacing queuePacing;
+    int missedOriginals{};
     char error[512]{};
 
     HWND window{};
@@ -137,6 +149,7 @@ class Session {
     PfnFfxDispatch dispatch{};
     UINT64 frameId = 0;
     Nvidia nvidia;
+    std::unique_ptr<FrameWarp> warp; // Release before NGX shuts down.
     DynamicFrames controller;
     int dynamicMaximum{};
     int multiplier = 2;
@@ -290,8 +303,10 @@ class Session {
         transition(output.resource.Get(), common, writeState);
         if (useNvidia) {
             if (index == 1) nvidia.prepare(f, reset, count);
-            nvidia.evaluate(commands, images[0].resource.Get(), images[1].resource.Get(),
-                images[2].resource.Get(), images[3].resource.Get(), output.resource.Get(), index);
+            // Frame Warp composites the current HUD only after reprojection.
+            auto scene = images[3].resource.Get();
+            nvidia.evaluate(commands, warp ? scene : images[0].resource.Get(), images[1].resource.Get(),
+                images[2].resource.Get(), warp ? nullptr : scene, output.resource.Get(), index);
         } else {
             interpolateFsr(f, input, reset, bool(images[3].resource));
         }
@@ -368,21 +383,33 @@ class Session {
         if (sample.midpoint) ++midpoints;
     }
 
-    void present(bool interpolated) {
-        sampleDisplay();
+    void present(bool interpolated, const FrameTimes& times = {}) {
         auto hr = swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+        const auto returned = Clock::now();
+        // Consume the deadline even on a busy buffer. Never include the
+        // subsequent display queries or timing aggregation in the next gap.
+        nextPresent = PresentDeadline::advance(nextPresent, returned, spacing);
+        if (hr == S_OK) {
+            timing.accepted(interpolated, returned, times);
+            UINT number{};
+            if (swap->GetLastPresentCount(&number) == S_OK)
+                submitted[number % submitted.size()] = {number, interpolated};
+        }
+        // A fast compositor can already report this present. Register its
+        // ID first and still sample the preceding frame when Present fails.
+        sampleDisplay();
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
             ++dropped;
-            if (!interpolated) show(false);
+            // A transient busy buffer should leave the preceding frame on
+            // screen. Detaching the visual exposes Unity for one frame and
+            // forces a synchronous image check on the next capture.
+            if (!interpolated && ++missedOriginals >= 2) show(false);
             return;
         }
         HR(hr);
         if (hr != S_OK) { show(false); return; }
-        UINT number{};
-        if (swap->GetLastPresentCount(&number) == S_OK)
-            submitted[number % submitted.size()] = {number, interpolated};
         if (interpolated) ++extra;
-        else { show(true); ++real; }
+        else { missedOriginals = 0; show(true); ++real; }
     }
 
     // Absolute deadlines keep a burst from replacing a midpoint immediately.
@@ -390,23 +417,34 @@ class Session {
     Clock::time_point nextPresent{};
     Clock::duration spacing{};
     float intervalMs{};
-    bool pace() {
-        auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(nextPresent - Clock::now()).count();
-        if (remaining <= 0) return WaitForSingleObject(interrupt.value,0) == WAIT_TIMEOUT;
-        LARGE_INTEGER due{};
-        due.QuadPart = -(remaining/100 + 1);
-        if (!SetWaitableTimer(timer.value, &due, 0, nullptr, nullptr, FALSE))
-            throw std::runtime_error("Cannot arm frame timer");
-        HANDLE waits[] = {interrupt.value, timer.value};
-        auto result = WaitForMultipleObjects(2, waits, FALSE, 100);
-        if (result == WAIT_OBJECT_0) return false;
-        if (result != WAIT_OBJECT_0+1) throw std::runtime_error("Frame timer wait failed");
-        return true;
+    bool pace(Clock::duration lead = {}) {
+        const auto deadline = nextPresent - lead;
+        // Only the final submission gets a short precise wait. Preparing a
+        // warp uses the timer alone, so the guard is paid once per output.
+        const auto guard = lead == Clock::duration{} ? PresentDeadline::guard(spacing) : Clock::duration{};
+        for (;;) {
+            const auto remaining = deadline - guard - Clock::now();
+            if (remaining <= Clock::duration{}) break;
+            LARGE_INTEGER due{};
+            due.QuadPart = -(std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count()/100 + 1);
+            if (!SetWaitableTimer(timer.value, &due, 0, nullptr, nullptr, FALSE))
+                throw std::runtime_error("Cannot arm frame timer");
+            HANDLE waits[] = {interrupt.value, timer.value};
+            auto result = WaitForMultipleObjects(2, waits, FALSE, 100);
+            if (result == WAIT_OBJECT_0) return false;
+            if (result != WAIT_OBJECT_0+1) throw std::runtime_error("Frame timer wait failed");
+        }
+        for (unsigned i = 0; Clock::now() < deadline; ++i) {
+            if ((i & 31u) == 0 && WaitForSingleObject(interrupt.value, 0) != WAIT_TIMEOUT) return false;
+            YieldProcessor();
+        }
+        return WaitForSingleObject(interrupt.value, 0) == WAIT_TIMEOUT;
     }
 
-    void scheduleNext() {
-        // Absorb small wakeup errors, but never try to catch up with a burst of presents.
-        nextPresent = std::max(nextPresent, Clock::now() - spacing/8) + spacing;
+    // Reserve time to record the warp/composite on the worker before the
+    // submission deadline. The final wait remains interruptible.
+    bool paceWarp() {
+        return pace(std::min(spacing/5, Clock::duration(1ms)));
     }
 
     void presentIntel(Slot& slot, bool cut) {
@@ -432,7 +470,21 @@ class Session {
         ++real;
     }
 
+    void copyWarped(Slot& slot, int index, int count, bool cut) {
+        auto image = warp->prepare(commands, slot, output.resource.Get(), index, count, cut,
+            [this](auto res, auto before, auto after) { transition(res, before, after); });
+#ifdef NFG_VERIFY_PIXELS
+        pixels.record(device.Get(), commands, image, w, h);
+#endif
+        copyToBackBuffer(image);
+#ifdef NFG_VERIFY_PIXELS
+        waitFor(finished.Get(), completed);
+        pixels.verifyWarp(index, count, real, h, dynamicMaximum ? DynamicDLSS : useNvidia ? multiplier : WarpOnly);
+#endif
+    }
+
     void process(Slot& slot, UINT64& previous) {
+        slot.times.started = Clock::now();
         HR(queue->Wait(ready.Get(), slot.ticket));
         if (!visible && !hasDetail(slot)) {
             ++dropped;
@@ -445,8 +497,11 @@ class Session {
         int count = multiplier;
         bool submitExtras = !cut;
         float spacingMs;
+        auto previousDeadline = nextPresent;
+        const float waitedMs = float(FrameTimes::ms(slot.times.queued, slot.times.started));
         if (dynamicMaximum) {
-            const auto plan = controller.next(dt, slot.frame.targetFps, dynamicMaximum, cut);
+            const auto plan = controller.next(dt, slot.frame.targetFps, dynamicMaximum, cut, waitedMs);
+            slot.cameraPhase = plan.evaluate ? std::optional<float>(plan.cameraPhase) : std::nullopt;
             targetFps = slot.frame.targetFps;
             currentMultiplier = plan.multiplier;
             cut = plan.reset;
@@ -457,11 +512,16 @@ class Session {
             spacingMs = plan.spacingMs;
             nextPresent -= spacing;
         } else {
-            intervalMs = cut ? dt : intervalMs + (dt - intervalMs)*.2f;
-            spacingMs = intervalMs / multiplier;
+            // A hitch has already delayed this capture. Don't stretch the
+            // next several pairs by feeding its whole duration into the EMA.
+            if (cut) intervalMs = dt;
+            else intervalMs += (std::min(dt, intervalMs*1.5f) - intervalMs)*.2f;
+            spacingMs = queuePacing.spacing(intervalMs / multiplier, submitExtras ? count : 1, waitedMs);
         }
         spacing = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double,std::milli>(spacingMs));
-        if (cut) nextPresent = Clock::now();
+        // Reset interpolation history on cuts, but keep the preceding
+        // present's deadline when the output is already visible.
+        if (cut) nextPresent = visible ? std::max(Clock::now(), previousDeadline) : Clock::now();
         else if (dynamicMaximum) nextPresent += spacing;
         auto original = slot.images[0].resource.Get();
         // NGX consumes a complete sequence of 1-based evaluations per input.
@@ -469,26 +529,44 @@ class Session {
         for (int index = 1; index < count; ++index) {
             interpolate(slot, cut, index, count);
 #ifdef NFG_VERIFY_PIXELS
-            if (submitExtras) pixels.record(device.Get(), commands, output.resource.Get(), w, h);
+            if (submitExtras && !warp) pixels.record(device.Get(), commands, output.resource.Get(), w, h);
 #endif
-            if (!submitExtras) execute();
+            if (!submitExtras || warp) execute();
             else copyToBackBuffer(output.resource.Get());
             ++generated;
             // Protect the shared output and batch 0 allocator before reusing them.
             waitFor(finished.Get(), completed);
             if (!submitExtras) continue;
 #ifdef NFG_VERIFY_PIXELS
-            pixels.verify(index, count, dynamicMaximum || bool(slot.images[3].resource), real);
+            if (!warp) pixels.verify(index, count, dynamicMaximum || bool(slot.images[3].resource), real);
 #endif
+            if (warp) {
+                if (!paceWarp()) return;
+                begin(slot.batches[0]);
+                copyWarped(slot, index, count, cut);
+            }
             if (!pace()) return;
             present(true);
-            scheduleNext();
+            // Like originals, submit the present as soon as the copy is
+            // queued. Only reuse of batch 0 requires CPU-side completion.
+            if (warp && index+1 < count) waitFor(finished.Get(), completed);
         }
-        begin(slot.batches[1]);
-        copyToBackBuffer(original);
-        if (!pace()) return;
-        present(false);
-        scheduleNext();
+        if (warp) {
+            // Wait only for the existing capture and pacing deadline. A
+            // standalone session follows the source with no extra timer.
+            if (count == 1) waitFor(ready.Get(), slot.ticket);
+            if (useNvidia && !paceWarp()) return;
+            if (WaitForSingleObject(interrupt.value,0) != WAIT_TIMEOUT) return;
+            begin(slot.batches[1]);
+            int outputs = submitExtras ? count : 1;
+            copyWarped(slot, outputs, outputs, cut);
+            if (useNvidia && !pace()) return;
+        } else {
+            begin(slot.batches[1]);
+            copyToBackBuffer(original);
+            if (!pace()) return;
+        }
+        present(false, slot.times);
     }
 
     Slot* pop() {
@@ -498,6 +576,12 @@ class Session {
     }
 
     void run() noexcept {
+        // Frame Warp with DLSS-G wakes twice per output. At 180 Hz a
+        // descheduled worker can miss several frames despite an idle GPU.
+        // Only boost this session's dedicated worker. Failure is benign
+        // and the host's render and simulation threads keep their priorities.
+        if (warp && useNvidia && GetPriorityClass(GetCurrentProcess()) != REALTIME_PRIORITY_CLASS)
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         try {
             UINT64 previous = 0;
             for (;;) {
@@ -511,6 +595,7 @@ class Session {
                 }
                 if (!slot) {
                     show(false);
+                    timing.reset();
                     previous = 0;
                     continue;
                 }
@@ -543,14 +628,18 @@ class Session {
 public:
     int id{};
     void start(HMODULE runtime, int mode, HWND host, ID3D11Texture2D* color, ID3D11Texture2D* depth,
-               ID3D11Texture2D* motion, ID3D11Texture2D* scene, HMODULE latency) {
+               ID3D11Texture2D* motion, ID3D11Texture2D* scene, HMODULE latency, HMODULE warpModule) {
         DWORD process{};
         GetWindowThreadProcessId(host, &process);
-        if (mode < 1 || mode > DynamicDLSS) throw std::runtime_error("Invalid frame generation mode");
+        if (mode < 1 || mode > WarpOnly || (mode == WarpOnly && !warpModule))
+            throw std::runtime_error("Invalid frame generation mode");
         useIntel = mode >= FirstXeSS && mode <= LastXeSS;
         useNvidia = (mode >= 2 && mode <= MaxMultiplier) || mode == DynamicDLSS;
         multiplier = useIntel ? mode - FirstXeSS + 2 : useNvidia && mode != DynamicDLSS ? mode : 2;
-        if (!color || !depth || !motion || !runtime || process != GetCurrentProcessId())
+        if (warpModule && ((!useNvidia && mode != WarpOnly) || !scene))
+            throw std::runtime_error("Frame Warp requires separate HUD and compatible NVIDIA output");
+        if (mode == WarpOnly) multiplier = 1;
+        if (!color || !depth || !motion || (!runtime && mode != WarpOnly) || process != GetCurrentProcessId())
             throw std::runtime_error("Invalid game window or missing input texture");
         window = host;
         sources[0] = color; sources[1] = depth; sources[2] = motion; sources[3] = scene;
@@ -609,16 +698,20 @@ public:
         if (useIntel) {
             if (intel.initialize(runtime, latency, device.Get(), w, h, scene != nullptr) < multiplier)
                 throw std::runtime_error("Selected Intel mode is unavailable on the game's GPU");
-        } else output.create(device.Get(), w, h, colorFormat, nullptr);
+        } else if (mode != WarpOnly) output.create(device.Get(), w, h, colorFormat, nullptr);
         setupPresentation(adapter.Get());
 
-        if (useNvidia) {
-            int maximum = nvidia.initialize(runtime, device.Get());
+        if (useNvidia || warpModule) {
+            int maximum = nvidia.initialize(useNvidia ? runtime : nullptr, device.Get(), warpModule);
             if (maximum < (mode == DynamicDLSS ? 3 : multiplier))
                 throw std::runtime_error("Selected NVIDIA mode is unavailable on the game's GPU");
             if (mode == DynamicDLSS) dynamicMaximum = maximum;
             begin(slots[0].batches[0]);
-            nvidia.create(commands, w, h, rw, rh);
+            if (useNvidia) nvidia.create(commands, w, h, rw, rh);
+            if (warpModule) {
+                warp = std::make_unique<FrameWarp>();
+                warp->create(nvidia, adapter.Get(), device.Get(), commands, w, h, slots, output.resource.Get());
+            }
             execute();
             waitFor(finished.Get(), completed);
         } else if (!useIntel) {
@@ -656,6 +749,11 @@ public:
         strncpy_s(text, capacity, error, _TRUNCATE);
     }
     Stats stats() const { return {captures, dropped, generated, real, extra, visible, failed, requireCopy}; }
+    TimingStatsV3 timingStats() { return timing.read(Clock::now()); }
+    WarpStats warpStats() const { return warp ? warp->stats() : WarpStats{}; }
+    void camera(int token, const float* view, bool confirmed, float nextMs) {
+        if (warp) warp->publish(token, view, confirmed, nextMs);
+    }
     // Main thread under gate. Recheck same-monitor mode changes too, even
     // when debug reporting is disabled.
     int monitorHz() {
@@ -693,7 +791,7 @@ public:
     }
 
     // Called by Unity's main thread. No Unity GPU commands run here.
-    void stage(int token, Frame frame) {
+    void stage(int token, Frame frame, FrameTimes times) {
         if (dynamicMaximum) {
             if (frame.targetFps <= 0) frame.targetFps = monitorHz();
             if (frame.targetFps <= 0) frame.targetFps = 60;
@@ -705,7 +803,7 @@ public:
             submittedFrame = true;
         }
         std::lock_guard guard(lock);
-        pending[token % pending.size()] = {token, frame, simulationId};
+        pending[token % pending.size()] = {token, frame, simulationId, times};
     }
 
     void pause() {
@@ -752,10 +850,13 @@ public:
         for (int i = 1; i < 4; ++i) if (sources[i])
             unity->CopyResource(slot.images[i].shared.Get(), sources[i].Get());
         slot.frame = packet.frame;
+        slot.times = packet.times;
+        slot.token = token;
         slot.presentId = packet.presentId;
         slot.ticket = ++sequence;
         HR(unity->Signal(signaller.Get(), slot.ticket));
         unity->Flush();
+        slot.times.queued = Clock::now();
         (head ? tail : head) = &slot;
         slot.busy = true;
         ++captures;
@@ -827,17 +928,35 @@ NFG int NfgIntelMax(HMODULE runtime, HMODULE latency, unsigned vendorId, unsigne
 
 NFG int NfgStartV4(HMODULE runtime, int mode, HWND window, ID3D11Texture2D* color, ID3D11Texture2D* depth,
                  ID3D11Texture2D* motion, ID3D11Texture2D* scene, HMODULE latency) {
+    return NfgStartV5(runtime, mode, window, color, depth, motion, scene, latency, nullptr);
+}
+NFG int NfgStartV5(HMODULE runtime, int mode, HWND window, ID3D11Texture2D* color, ID3D11Texture2D* depth,
+                 ID3D11Texture2D* motion, ID3D11Texture2D* scene, HMODULE latency, HMODULE warp) {
     std::lock_guard guard(gate);
     if (live) return 0;
     try {
         auto s = std::make_unique<Session>();
         s->id = nextToken();
-        s->start(runtime, mode, window, color, depth, motion, scene, latency);
+        s->start(runtime, mode, window, color, depth, motion, scene, latency, warp);
         live = std::move(s);
         return live->id;
     } catch (const std::exception& e) { strncpy_s(startError, e.what(), _TRUNCATE); }
     catch (...) { strcpy_s(startError, "Unexpected graphics initialization failure"); }
     return 0;
+}
+NFG void NfgLateCamera(int session, int sourceToken, const float* view) {
+    NfgLateCameraV2(session, sourceToken, view, 1);
+}
+NFG void NfgLateCameraV2(int session, int sourceToken, const float* view, int confirmed) {
+    NfgLateCameraV3(session, sourceToken, view, confirmed, 0);
+}
+NFG void NfgLateCameraV3(int session, int sourceToken, const float* view, int confirmed, float nextMs) {
+    std::lock_guard guard(gate);
+    if (live && live->id == session) live->camera(sourceToken, view, confirmed != 0, nextMs);
+}
+NFG WarpStats NfgWarpStats() {
+    std::lock_guard guard(gate);
+    return live ? live->warpStats() : WarpStats{};
 }
 NFG void NfgSimulation(int session, int begin) {
     std::lock_guard guard(gate);
@@ -846,10 +965,20 @@ NFG void NfgSimulation(int session, int begin) {
     catch (const std::exception& e) { live->fail(e.what()); }
 }
 NFG int NfgFrameV2(int session, const Frame* frame) {
+    return NfgFrameV3(session, frame, -1.f);
+}
+NFG int NfgFrameV3(int session, const Frame* frame, float inputAgeMs) {
+    // Transfer elapsed time, not absolute timestamps between managed and
+    // native clocks. Keep the marker on the packet even if other frames queue.
+    FrameTimes times{};
+    times.submitted = Clock::now();
+    if (inputAgeMs >= 0 && inputAgeMs < 60000)
+        times.input = times.submitted - std::chrono::duration_cast<Clock::duration>(
+            std::chrono::duration<double,std::milli>(inputAgeMs));
     std::lock_guard guard(gate);
     if (!live || live->id != session || !frame) return 0;
     int id = nextToken();
-    try { live->stage(id, *frame); }
+    try { live->stage(id, *frame, times); }
     catch (const std::exception& e) { live->fail(e.what()); return 0; }
     return id;
 }
@@ -871,6 +1000,16 @@ NFG void NfgStop() {
 NFG Stats NfgStats() {
     std::lock_guard guard(gate);
     return live ? live->stats() : Stats{};
+}
+NFG TimingStats NfgTiming() {
+    return NfgTimingV2().frames;
+}
+NFG TimingStatsV2 NfgTimingV2() {
+    return NfgTimingV3().totals;
+}
+NFG TimingStatsV3 NfgTimingV3() {
+    std::lock_guard guard(gate);
+    return live ? live->timingStats() : TimingStatsV3{};
 }
 NFG DisplayStats NfgDisplayV2() {
     std::lock_guard guard(gate);

@@ -5,7 +5,8 @@ if ([Environment]::Version.Major -lt 10) {
     Write-Output 'SKIP: loading the managed settings test requires PowerShell on .NET 10 or later.'
     return
 }
-foreach ($dep in 'core/BepInEx.Core.dll','core/Il2CppInterop.Runtime.dll','interop/Il2Cppmscorlib.dll','interop/UnityEngine.CoreModule.dll') {
+foreach ($dep in 'core/BepInEx.Core.dll','core/Il2CppInterop.Runtime.dll','interop/Il2Cppmscorlib.dll','interop/UnityEngine.CoreModule.dll',
+                 'interop/UnityEngine.UIModule.dll','interop/UnityEngine.UI.dll','interop/Unity.TextMeshPro.dll') {
     [void][Reflection.Assembly]::LoadFrom((Join-Path $GameRoot "BepInEx/$dep"))
 }
 $plugin = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Client).Path)
@@ -13,11 +14,67 @@ $frame = $plugin.GetType('NativeFrameGen.Frame',$true)
 if ([Runtime.InteropServices.Marshal]::SizeOf([type]$frame) -ne 220 -or
     [Runtime.InteropServices.Marshal]::OffsetOf($frame,'TargetFps').ToInt32() -ne 216 -or
     [Runtime.InteropServices.Marshal]::SizeOf([type]$plugin.GetType('NativeFrameGen.DisplayStats',$true)) -ne 20 -or
+    [Runtime.InteropServices.Marshal]::SizeOf([type]$plugin.GetType('NativeFrameGen.WarpStats',$true)) -ne 8 -or
+    [Runtime.InteropServices.Marshal]::SizeOf([type]$plugin.GetType('NativeFrameGen.TimingStats',$true)) -ne 44 -or
+    [Runtime.InteropServices.Marshal]::OffsetOf($plugin.GetType('NativeFrameGen.TimingStats',$true),'QueueMs').ToInt32() -ne 36 -or
+    [Runtime.InteropServices.Marshal]::OffsetOf($plugin.GetType('NativeFrameGen.TimingStats',$true),'InputSamples').ToInt32() -ne 20 -or
     [Runtime.InteropServices.Marshal]::OffsetOf($frame,'Projection').ToInt32() -ne 152) {
     throw 'Managed frame does not match native view and projection offsets.'
 }
 $static = [Reflection.BindingFlags]'Static,NonPublic'
 $instance = [Reflection.BindingFlags]'Instance,NonPublic'
+
+$timingType = $plugin.GetType('NativeFrameGen.TimingStats',$true)
+$sample = [Activator]::CreateInstance($timingType)
+$counterText = $timingType.GetMethod('CounterText',$instance)
+if ($counterText.Invoke($sample,@($false))) { throw 'An empty timing window must not produce a rate.' }
+$sample.Originals = 90
+$sample.Extras = 85
+$sample.Seconds = [float]1.25
+$sample.P95Ms = [float]8.25
+$text = $counterText.Invoke($sample,@($false))
+if ($text -notmatch '^140 FPS \(72 base\) \| 8[.,][23]ms p95 \| -- input$') {
+    throw "Original and total rates must share one window. Got $text."
+}
+$sample.InputSamples = 66
+$sample.InputToPresentMs = [float]45.3
+$sample.QueueMs = [float]14.6
+$sample.Seconds = [float]1
+$sample.Originals = 66
+$sample.P95Ms = [float]6.2
+foreach ($extras in 0,66,114,132,264,330) {
+    $sample.Extras = $extras
+    $text = $counterText.Invoke($sample,@($false))
+    if (!$text.StartsWith("$(66+$extras) FPS (66 base)") -or $text -notmatch '\| 6[.,]2ms p95 \| 45ms input$' -or
+        $text.Length -gt 45 -or $counterText.Invoke($sample,@($true)) -ne "$(66+$extras) FPS (66 base) | 45ms input") {
+        throw "A multiplier changed the base rate or input readout. Got $text."
+    }
+}
+Write-Output 'PASS: fps 1 measures originals independently of multipliers, including 66 to 180 FPS.'
+$width = $plugin.GetType('NativeFrameGen.RaidCounter',$true).GetMethod('CounterWidth',$static)
+foreach ($canvas in 640,960,1280,1920,2560,3840) {
+    $reserved = $width.Invoke($null,@([float]360,[float]$canvas))
+    if ($reserved -ne [Math]::Min(368,[int]($canvas*.4))) { throw 'Counter exceeded its width budget.' }
+}
+Write-Output 'PASS: compact fps 1 layout for 640 to 3840 canvas units.'
+
+# Inject a known tick offset into the test process only. Allow the real time
+# spent in reflection but never reuse an adjacent frame's input timestamp.
+$inputClock = $plugin.GetType('NativeFrameGen.InputTiming',$true)
+$ageMs = $inputClock.GetMethod('AgeMs',$static)
+$ticks = $inputClock.GetField('_ticks',$static)
+$inputClock.GetField('_frame',$static).SetValue($null,117)
+foreach ($age in 5,15,60) {
+    $start = [Diagnostics.Stopwatch]::GetTimestamp()
+    $ticks.SetValue($null,[long]($start - $age * [Diagnostics.Stopwatch]::Frequency / 1000))
+    $measured = $ageMs.Invoke($null,@(117))
+    $elapsed = [Diagnostics.Stopwatch]::GetElapsedTime($start).TotalMilliseconds
+    if ($measured -lt $age-.001 -or $measured -gt $age+$elapsed+.001 -or
+        $ageMs.Invoke($null,@(116)) -ne -1 -or $ageMs.Invoke($null,@(118)) -ne -1) {
+        throw 'Input timing used the wrong time scale or accepted a mismatched Unity frame.'
+    }
+}
+Write-Output 'PASS: input clock scale and matching Unity frame IDs.'
 
 # Menu and scope transitions cut history once. Consecutive frames in either
 # view can interpolate for the entire time the camera supplies valid inputs.
@@ -144,26 +201,50 @@ $file = [BepInEx.Configuration.ConfigFile]::new([IO.Path]::GetFullPath($cfg),$fa
 $mode = $ctor.Invoke(@($file,$noNvidia))
 $bind = $plugin.GetType('NativeFrameGen.Availability').GetMethod('BindDlaa',$static)
 $dlaa = $bind.Invoke($null,(,$file))
+$bindWarp = $availability.GetMethod('BindWarp',$static)
+$warp = $bindWarp.Invoke($null,(,$file))
+if ($warp.Value) { throw 'Frame Warp must default to off.' }
 if ($dlaa.Value) { throw 'DLAA must be opt-in.' }
 $edits = $plugin.GetType('NativeFrameGen.GraphicsEdits',$true)
 $edit = $edits.GetConstructors()[0]
 $commit = $edits.GetMethod('Commit',$instance)
 $dirty = $edits.GetProperty('HasChanges',$instance)
-$empty = $edit.Invoke(@($null,$null))
-$on = $edit.Invoke(@($null,$true))
+$empty = $edit.Invoke(@($null,$null,$null))
+$on = $edit.Invoke(@($null,$true,$null))
 if ($dirty.GetValue($empty) -or !$dirty.GetValue($on) -or $dlaa.Value) { throw 'Incorrect unsaved DLAA state.' }
-$pending = $commit.Invoke($on,@($mode,$dlaa,$on))
+$pending = $commit.Invoke($on,@($mode,$dlaa,$warp,$on))
 if ($dirty.GetValue($pending) -or !$dlaa.Value -or [int]$value.GetValue($mode) -ne 0) {
     throw 'DLAA failed to save independently of frame generation.'
 }
 $reload = [BepInEx.Configuration.ConfigFile]::new([IO.Path]::GetFullPath($cfg),$false)
 if (!$bind.Invoke($null,(,$reload)).Value) { throw 'Lost DLAA setting on reload.' }
-$both = $edit.Invoke(@($noNvidia[1],$false))
-$pending = $commit.Invoke($both,@($mode,$dlaa,$both))
+$both = $edit.Invoke(@($noNvidia[1],$false,$null))
+$pending = $commit.Invoke($both,@($mode,$dlaa,$warp,$both))
 if ($dirty.GetValue($pending) -or $dlaa.Value -or [int]$value.GetValue($mode) -ne 1) {
     throw 'Failed to save both graphics settings together.'
 }
 Write-Output 'PASS: DLAA default, draft, save, reload, independent and combined frame generation settings.'
+
+$issue = $availability.GetMethod('WarpIssue',$static)
+foreach ($choice in $method.Invoke($null,@(6,4))) {
+    $allowed = [int]$choice -in 0,2,3,4,5,6,10
+    $inputs = @($choice,$true,$true,$true,$true)
+    if ([bool]$issue.Invoke($null,$inputs) -eq $allowed) { throw "Incorrect Frame Warp eligibility for $choice." }
+    foreach ($i in 1..4) {
+        $inputs[$i] = $false
+        if (!$issue.Invoke($null,$inputs)) { throw "Missing Frame Warp requirement $i." }
+        $inputs[$i] = $true
+    }
+}
+$warpOn = $edit.Invoke(@($null,$null,$true))
+if (!$dirty.GetValue($warpOn) -or $warp.Value) { throw 'Frame Warp edit applied before Save.' }
+$pending = $commit.Invoke($warpOn,@($mode,$dlaa,$warp,$on))
+if (!$warp.Value -or !$pending.Dlaa -or $pending.FrameWarp -or $dlaa.Value -or [int]$value.GetValue($mode) -ne 1) {
+    throw 'Saving Frame Warp should preserve new edits and unrelated settings.'
+}
+$reload = [BepInEx.Configuration.ConfigFile]::new([IO.Path]::GetFullPath($cfg),$false)
+if (!$bindWarp.Invoke($null,(,$reload)).Value) { throw 'Lost Frame Warp preference.' }
+Write-Output 'PASS: Frame Warp opt-in, independent save, persistence, Reflex, HUD, GPU, runtime and backend requirements.'
 
 $measure = $plugin.GetType('NativeFrameGen.DlaaStatus',$true).GetMethod('Measure',$static)
 function Test-DlaaReadout($expected, [object[]]$inputs) {

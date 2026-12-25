@@ -15,7 +15,7 @@ internal readonly record struct RaidView(bool Scoped, bool Menu)
 }
 
 internal readonly record struct CaptureFormat(int Width, int Height, int RenderWidth, int RenderHeight,
-    bool Dlss, bool SeparateHud);
+    bool Dlss, bool SeparateHud, bool FrameWarp);
 
 // The textures belong to the session. Compatible replacement cameras can
 // reuse the same buffers and native presenter without a stop/start cycle.
@@ -27,7 +27,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
     private RenderTexture? _depth, _motion, _color, _scene;
     private Mesh? _triangle;
     private Material? _copy;
-    private int _session, _lastFrame = -1;
+    private int _session, _lastFrame = -1, _lastToken;
     private Vector3 _position, _forward;
     private float _fov;
     private Camera? _camera;
@@ -63,7 +63,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
             vertices = new Vector3[] { new(-1,-1,0), new(-1,3,0), new(3,-1,0) },
             triangles = new int[] {0, 1, 2}
         };
-        _session = bridge.Start(mode, hwnd, _color, _depth, _motion, _scene);
+        _session = bridge.Start(mode, hwnd, _color, _depth, _motion, _scene, Format.FrameWarp);
         _inputs = new CommandBuffer {name = "NativeFrameGen depth and motion"};
         // EFT's single-pass DLSS source shader uses Load(position.xy). It writes
         // raw UV velocity to target 0 and the hardware depth value to target 1.
@@ -90,14 +90,25 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         if (_camera is not null && mode.IsIntel()) bridge.Simulation(_session, true);
     }
 
-    public void Attach(Camera camera)
+    public void Attach(Camera camera, RaidView view)
     {
         if (mode.IsIntel())
         {
             if (_camera is null) bridge.Simulation(_session, true);
             bridge.Simulation(_session, false);
         }
-        if (_camera == camera) return;
+        if (_camera == camera)
+        {
+            // The worker may already be pacing the preceding capture. Publish
+            // the next simulation pose before Unity finishes rendering it.
+            if (Format.FrameWarp && _lastToken > 0)
+            {
+                bool valid = !view.Menu && !view.Scoped &&
+                    !IsCut(camera.transform.position, camera.transform.forward, camera.fieldOfView, view);
+                bridge.LateCamera(_session, _lastToken, valid ? camera.worldToCameraMatrix : default, valid, confirmed: false);
+            }
+            return;
+        }
         DetachCamera();
         _camera = camera;
         camera.AddCommandBuffer(Inputs, _inputs);
@@ -117,10 +128,15 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         var camera = _camera;
         _camera = null;
         _lastFrame = -1;
+        _lastToken = 0;
         if (camera == null) return;
         camera.RemoveCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.RemoveCommandBuffer(Output, _sceneCopy);
     }
+
+    private bool IsCut(Vector3 pos, Vector3 forward, float fov, RaidView view) =>
+        !view.Continues(_lastView, _lastFrame, Time.frameCount, Time.unscaledDeltaTime) ||
+        (pos - _position).sqrMagnitude > 4 || Vector3.Dot(_forward, forward) < .8f || Math.Abs(fov - _fov) > 5;
 
     public bool EndFrame(Vector2 jitter, RaidView view, int targetFps)
     {
@@ -132,8 +148,7 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         var pos = t.position;
         var forward = t.forward;
         float fov = camera.fieldOfView;
-        bool cut = !view.Continues(_lastView, _lastFrame, Time.frameCount, Time.unscaledDeltaTime) ||
-            (pos - _position).sqrMagnitude > 4 || Vector3.Dot(_forward, forward) < .8f || Math.Abs(fov - _fov) > 5;
+        bool cut = IsCut(pos, forward, fov, view);
         var input = new Frame
         {
             Position = pos, Forward = forward, Up = t.up, Right = t.right,
@@ -150,13 +165,15 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
             // only when the corresponding textures are actually consumed.
             input.View = camera.worldToCameraMatrix;
             input.Projection = GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, false);
+            if (Format.FrameWarp && _lastToken > 0)
+                bridge.LateCamera(_session, _lastToken, input.View, !cut && !view.Menu && !view.Scoped, confirmed: true);
         }
         // WaitForEndOfFrame runs after the UI. Bind the display before the
         // render-thread callback. If the driver exposes no usable target there,
         // queue the display copy before the callback instead. Both stay on GPU.
         Graphics.SetRenderTarget((RenderTexture)null!);
         if (UseBlit) Graphics.ExecuteCommandBuffer(_finalCopy);
-        bridge.Submit(_session, input);
+        _lastToken = bridge.Submit(_session, input, Format.FrameWarp && (view.Menu || view.Scoped));
         if (_lastFrame >= 0 && view.Scoped != _lastView.Scoped) ++ScopeChanges;
         _lastFrame = Time.frameCount;
         _lastView = view;
