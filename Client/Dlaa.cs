@@ -87,6 +87,13 @@ internal sealed class Dlaa(ConfigEntry<bool> enabled, ConfigEntry<bool> debug, M
         _nextCheck = now + 0.25f;
         try
         {
+            // Don't switch a borrowed FPS camera's upscaler during dialogue or
+            // apply DLAA to the local camera created for a trader visit.
+            if (!RaidContext.Read().CanRender)
+            {
+                Status = default;
+                return;
+            }
             var manager = CameraManager.instance;
             var impl = manager?._ssaaImpl;
             if (_owner != null && (!requested || _owner != impl || !_owner.EnableDLSS ||

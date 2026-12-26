@@ -128,6 +128,9 @@ internal sealed class Capture(Bridge bridge, CaptureFormat format, GenerationMod
         _impl = impl;
         _copy = copy;
         Camera.onPreRender += SampleJitter;
+        // Order a reset behind any late depth/motion event from the old camera
+        // and ahead of the first render of this camera, including after pause.
+        GL.IssuePluginEvent(bridge.Callback, _session);
         camera.AddCommandBuffer(Inputs, _inputs);
         if (_sceneCopy != null) camera.AddCommandBuffer(Output, _sceneCopy);
         return true;

@@ -38,6 +38,9 @@ try {
         if (!$code.Where({$_.Operand.DeclaringType.FullName -eq 'NativeFrameGen.HollywoodCam' -and $_.Operand.Name -eq 'TryRead'}).Count) {
             throw "Missing HollywoodCam perspective check in $pass."
         }
+        if (!$code.Where({$_.Operand.Name -eq 'CapturePlayer'}).Count) {
+            throw "Missing raid and dialogue check in $pass."
+        }
     }
     foreach ($pass in 'Attach','EndFrame') {
         $code = $capture.Methods.Where({$_.Name -eq $pass})[0].Body.Instructions
@@ -97,6 +100,8 @@ try {
     }
 
     $required = @('UnityEngine.Camera::get_nonJitteredProjectionMatrix','UnityEngine.Camera::get_worldToCameraMatrix',
+                  'Cutscene.InGameCutsceneController::IsPlaying','EFT.AnimationSequencePlayer.SequencePlayer::get_IsPlaying',
+                  'EFT.UI.Screens.EftScreenManager::_instance','EFT.UI.TraderDialogScreen::_subtitlesView',
                   'BepInEx.Bootstrap.Chainloader::get_PluginInfos','EFT.Player::get_FirstPersonPointOfView',
                   'EFT.PlayerBody::PointOfView','EFT.HealthSystem.IHealthController::get_IsAlive',
                   'EFT.UI.PreloaderUI::get_FPSCounter','EFT.UI.TMP_FPSCounter::get_Active',

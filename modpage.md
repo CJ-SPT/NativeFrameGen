@@ -2,11 +2,11 @@
 
 ### About
 
-**Version 1.2.0** · SPT 5.0.x and 4.1.x · Windows x64 · Client only · Experimental
+**Version 1.2.1** · SPT 5.0.x and 4.1.x · Windows x64 · Client only · Experimental
 
 > **Check compatibility before installing the mod.**
 >
-> [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip), extract the entire ZIP into its own folder and run `NativeFrameGen-Checker.exe`. Select the GPU Tarkov uses to see which features and multipliers your system supports. You can run the checker without SPT or the mod installed.
+> [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip), extract the entire ZIP into its own folder and run `NativeFrameGen-Checker.exe`. Select the GPU Tarkov uses to see which features and multipliers your system supports. You can run the checker without SPT or the mod installed.
 
 Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** frame generation to **Settings → Graphics**. You can keep your preferred upscaler, use **NVIDIA DLAA** at native resolution or try **NVIDIA Reflex 2 (Frame Warp)** on a compatible RTX setup.
 
@@ -14,19 +14,18 @@ Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** fra
 
 | Your SPT install | Download | Target build |
 | --- | --- | --- |
-| **5.0.x** | [NativeFrameGen-1.2.0.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0.zip) | SPT 5.0.0 · EFT 48982 |
-| **4.1.x** | [NativeFrameGen-1.2.0-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-1.2.0-SPT-4.1.x.zip) | SPT 4.1.7 · EFT 40743 |
+| **5.0.x** | [NativeFrameGen-1.2.1.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-1.2.1.zip) | SPT 5.0.0 · EFT 48982 |
+| **4.1.x** | [NativeFrameGen-1.2.1-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-1.2.1-SPT-4.1.x.zip) | SPT 4.1.7 · EFT 40743 |
 
 Install **one mod ZIP**. The two clients use different versions of Unity and BepInEx. Both builds include the required frame generation libraries and NVIDIA’s Frame Warp runtime. Keep the checker outside your SPT plugins folder.
 
-#### What changed in 1.2.0?
+#### What changed in 1.2.1?
 
-- **New in 1.2.0 — NVIDIA Reflex 2 (Frame Warp).** Frame Warp uses the latest available camera rotation to adjust the scene just before presentation. Both ZIPs include the runtime. You can enable it independently of frame generation.
-- **DLSS Dynamic frame pacing.** Frames are spaced more evenly when the multiplier changes, and pacing settles sooner after a stutter.
-- **Built-in FPS counter.** Enter `fps 1` in a raid to see submitted FPS, base FPS, frame pacing and input delay together. The text fits the existing panel. Use `fps 0` to hide it. XeSS reports queue counts in the Graphics tooltip.
-- **SPT 4.1.x only.** Frame generation now stays active in [HollywoodCam](https://sp-mod.com/mod/2201/hollywoodcam) third person. The mod detects HollywoodCam automatically and resets frame history when you switch perspective, including first-person aiming. Frame Warp pauses in third person and resumes in ordinary first person.
+- **Visit Trader** uses Tarkov’s own rendering for the entire visit.
+- **Frame generation and Frame Warp** pause during dialogue and cutscenes, then resume automatically. The SPT 5.0.x build also checks for the tutorial intro and visible subtitles.
+- **Camera changes** discard old depth and motion data before capture resumes.
 
-[Full 1.2.0 patch notes](https://github.com/CJ-SPT/NativeFrameGen/releases/tag/V1.2.0)
+[Full 1.2.1 patch notes](https://github.com/CJ-SPT/NativeFrameGen/releases/tag/V1.2.1)
 
 #### Which mode should I use?
 
@@ -46,7 +45,7 @@ Frame generation runs in local raids, including magnified scopes, inventory, loo
 
 #### Check compatibility first
 
-1. [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip) and extract it outside your SPT folder. Keep the `runtimes` folder next to the EXE.
+1. [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip) and extract it outside your SPT folder. Keep the `runtimes` folder next to the EXE.
 2. Run `NativeFrameGen-Checker.exe`. If you have multiple graphics cards, select the one Tarkov uses.
 3. Look for **Available** next to the feature you want to use. **Unavailable** means a requirement is missing. **Check in game** means Tarkov must confirm support. If you see **Unverified**, check that you extracted the entire ZIP and that your graphics driver is up to date.
 

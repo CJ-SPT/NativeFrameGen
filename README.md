@@ -1,8 +1,8 @@
 # Native Frame Generation for SPT 4.1.x
 
-**1.2.0 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
+**1.2.1 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
 
-Experimental client port. [Forge description](modpage.md) · [Changes in 1.2.0](PATCHNOTES-1.2.0.md) · [Port notes](PATCHNOTES-1.1.0.md)
+Experimental client port. [Forge description](modpage.md) · [Changes in 1.2.1](PATCHNOTES-1.2.1.md) · [Port notes](PATCHNOTES-1.1.0.md)
 
 Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `master`. Use the ZIP built for your install.
 
@@ -10,7 +10,7 @@ Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `mas
 
 ## Compatibility checker
 
-**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
+**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
 
 **Available** means a runtime check passed on this GPU and driver. **Unavailable** means a requirement was missing. **Check in game** covers features such as DLAA that need the game’s renderer for confirmation. **Unverified** indicates a failed check, such as a missing DLL. The checker leaves game settings alone and measures no in-raid frame rates.
 
@@ -18,7 +18,7 @@ The [standalone checker source](https://github.com/CJ-SPT/NativeFrameGen/tree/ma
 
 ## Installation
 
-Close SPT and extract `NativeFrameGen-1.2.0-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all ten files in `BepInEx/plugins/NativeFrameGen/`, including the `FrameWarp` subfolder. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
+Close SPT and extract `NativeFrameGen-1.2.1-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all ten files in `BepInEx/plugins/NativeFrameGen/`, including the `FrameWarp` subfolder. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
 
 ## Graphics settings
 
@@ -41,6 +41,8 @@ The plugin checks NVIDIA and Intel support independently at startup and again on
 **For Intel XeSS**, select FSR 3.0, DLSS or DLAA as usual, turn **NVIDIA Reflex** off if present, then pick **Intel XeSS (2x)** under **Frame Generation** and save. The plugin leaves the Reflex setting under your control and suspends XeSS while Reflex is on. [Intel's XeSS-FG guide](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md) lists Shader Model 6.4 support for non-Intel GPUs and a maximum of 2x on those GPUs. This integration adds frame generation only.
 
 Frame generation stays active during local raids, including magnified scopes, inventory, looting and in-raid menus. Opening or closing a menu resets interpolation history. If you Alt+Tab or the raid camera temporarily stops supplying frames, the mod hides its output and keeps the session ready to resume. There is no 10-second timeout.
+
+**Visit Trader and dialogue** — The mod skips trader visits and pauses frame generation and Frame Warp during dialogue, animated sequences and in-game cutscenes. It delays DLAA changes until gameplay resumes. Inventory, looting and ordinary in-raid menus remain eligible for frame generation.
 
 **[HollywoodCam](https://sp-mod.com/mod/2201/hollywoodcam) support on SPT 4.1.x** is automatic. Install HollywoodCam separately. The plugin recognizes its third-person view on your local player and keeps frame generation running through shoulder views and freelook. Switching between first and third person, including first-person ADS, starts fresh frame history so the two perspectives never blend. Free camera and spectator views are excluded.
 
@@ -136,7 +138,7 @@ The managed plugin targets .NET Standard 2.1. It references the local Unity, Bep
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs and packages `artifacts/NativeFrameGen-1.2.0-SPT-4.1.x.zip` and `artifacts/NativeFrameGen-SPT-4.1.x.zip` after testing. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs and packages `artifacts/NativeFrameGen-1.2.1-SPT-4.1.x.zip` and `artifacts/NativeFrameGen-SPT-4.1.x.zip` after testing. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
 For a complete release ZIP, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"` using the signed NVIDIA 310.7.0 runtime. The build checks its hash and signature, includes it under `FrameWarp/` and uses it for `-Test` and `-Deploy`. Omitting the parameter produces a development ZIP without Frame Warp. The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA, delayed camera input, NGX reuse and the Direct3D 11 presentation path. The tests cannot measure end-to-end latency or confirm live raid behavior.
 

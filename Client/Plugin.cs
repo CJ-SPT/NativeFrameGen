@@ -14,7 +14,7 @@ using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
-[BepInPlugin(Id, "Native Frame Generation", "1.2.0")]
+[BepInPlugin(Id, "Native Frame Generation", "1.2.1")]
 [BepInDependency("com.SPT.core", "4.1.0")]
 [BepInDependency(HollywoodCam.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
@@ -134,6 +134,7 @@ public sealed class Plugin : BaseUnityPlugin
     // or the raid upscaler is unavailable for an extended period.
     private void PauseCapture(string state)
     {
+        _prepared = -1;
         _feedback.ThirdPerson = false;
         if (_capture != null && !_current.IsIntel()) _counter?.Refresh(null, Time.realtimeSinceStartup);
         _capture?.Pause();
@@ -158,9 +159,18 @@ public sealed class Plugin : BaseUnityPlugin
         _dlaa?.Update(_menu?.ObservingDlaa == true);
     }
 
-    private static Player? LocalPlayer() =>
-        Singleton<GameWorld>.Instantiated && Singleton<GameWorld>.Instance is { } world &&
-        world is not HideoutGameWorld && world.MainPlayer is { IsYourPlayer: true } player ? player : null;
+    private Player? CapturePlayer()
+    {
+        var raid = RaidContext.Read();
+        if (raid.CanRender) return raid.Player;
+        if (raid.Player == null)
+        {
+            Stop();
+            Waiting(raid.Reason ?? "Waiting for an active raid.");
+        }
+        else PauseCapture(raid.Reason!);
+        return null;
+    }
 
     private void LateUpdate()
     {
@@ -185,12 +195,7 @@ public sealed class Plugin : BaseUnityPlugin
                 return;
             }
             if (_failed) return;
-            if (LocalPlayer() is not { } player)
-            {
-                Stop();
-                Waiting("Waiting for an active raid.");
-                return;
-            }
+            if (CapturePlayer() is not { } player) return;
             if (Availability.DisplayIssue(SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
                 SystemInfo.usesReversedZBuffer, _sdr, Screen.fullScreenMode == FullScreenMode.ExclusiveFullScreen) is { } displayIssue)
             {
@@ -390,11 +395,13 @@ public sealed class Plugin : BaseUnityPlugin
         if (_prepared != Time.frameCount || _capture == null || _mode.Value != _current) return;
         try
         {
+            // Async UI and timeline updates can start playback after LateUpdate.
+            if (CapturePlayer() is not { } player) return;
             // HollywoodCam can toggle POV or enter first-person ADS in the
             // camera controller's LateUpdate, after we attached our passes.
             if (_hollywood != null)
             {
-                if (LocalPlayer() is not { } player || !_hollywood.TryRead(player, out bool thirdPerson) ||
+                if (!_hollywood.TryRead(player, out bool thirdPerson) ||
                     !CameraManager.Exist || CameraManager.Instance is not { } manager)
                 {
                     PauseCapture("Waiting for the local raid camera.");

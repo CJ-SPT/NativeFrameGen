@@ -25,6 +25,15 @@ if ([Runtime.InteropServices.Marshal]::SizeOf([type]$frame) -ne 220 -or
 $static = [Reflection.BindingFlags]'Static,NonPublic'
 $instance = [Reflection.BindingFlags]'Instance,NonPublic'
 
+$cinematic = $plugin.GetType('NativeFrameGen.RaidContext',$true).GetMethod('IsCinematicScreen',$static)
+foreach ($screen in [Enum]::GetValues($asm.GetType('EFT.UI.Screens.EEftScreenType',$true))) {
+    $expected = $screen.ToString() -in 'TraderDialog','EventDialog'
+    if ($cinematic.Invoke($null,@($screen)) -ne $expected) {
+        throw "Wrong capture policy for EFT screen $screen."
+    }
+}
+Write-Output 'PASS: dialogue screens pause capture while normal menus remain eligible.'
+
 $timingType = $plugin.GetType('NativeFrameGen.TimingStats',$true)
 if ([Runtime.InteropServices.Marshal]::SizeOf([type]$timingType) -ne 44) { throw 'Unexpected NfgTimingV3 size.' }
 $timingFields = 'Originals','Extras','Seconds','P95Ms','LongestMs','InputSamples','InputToPresentMs','GameMs','RenderMs','QueueMs','WorkerMs'
