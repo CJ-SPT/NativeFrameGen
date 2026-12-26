@@ -818,11 +818,12 @@ public:
         wake.notify_one();
     }
 
-    // Only Unity's render thread touches its immediate context. A negative event
-    // marks the main camera capture. Positive events follow the final UI capture.
+    // Session and frame IDs come from the same sequence. The positive session
+    // ID marks attachment, -id marks camera inputs and frame tokens follow UI.
     void render(int token) {
         std::lock_guard guard(lock);
         if (quitting) return;
+        if (token == id) { captured = false; return; }
         if (token == -id) { captured = true; return; }
         if (token <= 0) return;
         auto& packet = pending[token % pending.size()];

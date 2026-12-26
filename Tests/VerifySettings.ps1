@@ -6,7 +6,8 @@ if ([Environment]::Version.Major -lt 10) {
     return
 }
 foreach ($dep in 'core/BepInEx.Core.dll','core/Il2CppInterop.Runtime.dll','interop/Il2Cppmscorlib.dll','interop/UnityEngine.CoreModule.dll',
-                 'interop/UnityEngine.UIModule.dll','interop/UnityEngine.UI.dll','interop/Unity.TextMeshPro.dll') {
+                 'interop/UnityEngine.UIModule.dll','interop/UnityEngine.UI.dll','interop/Unity.TextMeshPro.dll',
+                 'interop/Assembly-CSharp.dll') {
     [void][Reflection.Assembly]::LoadFrom((Join-Path $GameRoot "BepInEx/$dep"))
 }
 $plugin = [Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $Client).Path)
@@ -23,6 +24,15 @@ if ([Runtime.InteropServices.Marshal]::SizeOf([type]$frame) -ne 220 -or
 }
 $static = [Reflection.BindingFlags]'Static,NonPublic'
 $instance = [Reflection.BindingFlags]'Instance,NonPublic'
+
+$cinematic = $plugin.GetType('NativeFrameGen.RaidContext',$true).GetMethod('IsCinematicScreen',$static)
+foreach ($screen in [Enum]::GetValues([EFT.UI.Screens.EEftScreenType])) {
+    $expected = $screen.ToString() -in 'TraderDialog','EventDialog','IntroVideo','CutsceneSubtitles'
+    if ($cinematic.Invoke($null,@($screen)) -ne $expected) {
+        throw "Wrong capture policy for EFT screen $screen."
+    }
+}
+Write-Output 'PASS: dialogue, intro and cutscene screens pause capture while normal menus remain eligible.'
 
 $timingType = $plugin.GetType('NativeFrameGen.TimingStats',$true)
 $sample = [Activator]::CreateInstance($timingType)

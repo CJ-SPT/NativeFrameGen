@@ -262,7 +262,7 @@ wstring gpuName(const Adapter& gpu) {
 }
 
 wstring report(const Adapter& gpu, const Rows& rows) {
-    wstring result = L"Native Frame Generation 1.2.0 | SPT 4.1.x and 5.0.x\r\nGPU: " + gpuName(gpu) + L"\r\n";
+    wstring result = L"Native Frame Generation 1.2.1 | SPT 4.1.x and 5.0.x\r\nGPU: " + gpuName(gpu) + L"\r\n";
     for (const auto& row : rows)
         result += wstring(row.name) + L": " + label(row.state) + L" — " + row.detail + L"\r\n";
     result += L"\r\nFrame generation and standalone Frame Warp require SDR, borderless or windowed mode, "

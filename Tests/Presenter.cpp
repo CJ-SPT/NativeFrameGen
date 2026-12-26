@@ -743,7 +743,13 @@ int wmain(int argc, wchar_t** argv) {
         auto queued=NfgFrameV2(id,&frame);
         auto pauseStart=Clock::now();
         NfgPause(id);
+        // A camera callback queued before the pause can arrive afterwards.
+        // Reattachment without a fresh camera render must not reuse its inputs.
+        NfgRender(-id);
         NfgRender(queued);
+        NfgRender(id);
+        NfgRender(NfgFrameV2(id,&frame));
+        TEST(NfgStats().captures==last.captures && NfgStats().dropped>last.dropped);
         while (NfgStats().visible && Clock::now()-pauseStart < std::chrono::milliseconds(85)) Sleep(1);
         TEST(!NfgStats().visible && NfgStats().captures==last.captures);
         if (intel) TEST(childState(window,false));

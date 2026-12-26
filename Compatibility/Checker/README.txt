@@ -1,4 +1,4 @@
-Native Frame Generation 1.2.0  |  Compatibility checker
+Native Frame Generation 1.2.1  |  Compatibility checker
 SPT 4.1.x and 5.0.x  |  64-bit Windows 10 or 11
 
 Extract the entire ZIP to its own folder and open NativeFrameGen-Checker.exe.
@@ -39,4 +39,4 @@ Vendor libraries can create their usual local caches.
 This software contains source code provided by NVIDIA Corporation.
 See the included AMD, Intel and NVIDIA notices.
 
-https://github.com/CJ-SPT/NativeFrameGen/releases/tag/V1.2.0
+https://github.com/CJ-SPT/NativeFrameGen/releases/tag/V1.2.1

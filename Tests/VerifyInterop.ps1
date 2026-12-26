@@ -47,6 +47,9 @@ try {
     # Restored members can compile but call unregistered internal calls at runtime.
     # Require the precise overloads used in the capture path to be native IL2CPP members.
     $required = @('UnityEngine.Camera::get_nonJitteredProjectionMatrix','UnityEngine.Camera::get_worldToCameraMatrix',
+                  'EFT.GameWorld::get_CutscenesClientController','Cutscene.InGameCutsceneController::IsPlaying',
+                  'EFT.AnimationSequencePlayer.SequencePlayer::get_IsPlaying','EFT.UI.ItemUiContext::get_SubtitlesController',
+                  'UI.Subtitles.SubtitlesAuthorityController::get_CurrentAuthority','UnityEngine.Behaviour::get_isActiveAndEnabled',
                   'EFT.UI.PreloaderUI::get_FPSCounter','EFT.UI.TMP_FPSCounter::get_Active',
                   'UnityEngine.Canvas::get_rootCanvas','UnityEngine.Canvas::get_scaleFactor',
                   'UnityEngine.UI.Graphic::get_canvas','UnityEngine.RectTransform::get_rect','UnityEngine.Rect::get_width',
@@ -65,7 +68,8 @@ try {
                   'UnityEngine.Object::Instantiate','UnityEngine.Object::Destroy','UnityEngine.Object::set_hideFlags',
                   'UnityEngine.Cursor::get_lockState','UnityEngine.Material::get_shader','UnityEngine.Material::get_passCount',
                   'RenderStackStructure.Core.CameraRenderer::SetUpscaler','RenderStackStructure.Core.DynamicRenderTarget::get_Size',
-                  'RenderStackStructure.Core.FeatureContext::GetInputSize',
+                  'RenderStackStructure.Core.FeatureContext::GetInputSize','RenderStackStructure.Core.FeatureContext::get_Camera',
+                  'RenderStackStructure.Core.FeatureContext::get_CameraType',
                   'RenderStackStructure.DLSS.DlssUpscaler::.ctor',
                   'RenderStackStructure.DLSS.Dlss::GetRenderSize','RenderStackStructure.DLSS.Dlss::get_IsInitialized',
                   'RenderStackStructure.DLSS.DlssUpscaler::get_HighResTarget','RenderStackStructure.DLSS.DlssUpscaler::get_LowResTarget',

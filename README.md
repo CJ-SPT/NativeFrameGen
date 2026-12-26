@@ -1,14 +1,14 @@
 # Native Frame Generation for SPT 5
 
-**1.2.0 · Windows x64 · SPT 5.0.0 · EFT 1.3.5.1.48982 · Unity 6000.5.7f1**
+**1.2.1 · Windows x64 · SPT 5.0.0 · EFT 1.3.5.1.48982 · Unity 6000.5.7f1**
 
-Experimental client plugin. [Forge description](modpage.md) · [Releases](https://github.com/CJ-SPT/NativeFrameGen/releases) · [Patch notes](PATCHNOTES-1.2.0.md)
+Experimental client plugin. [Forge description](modpage.md) · [Releases](https://github.com/CJ-SPT/NativeFrameGen/releases) · [Patch notes](PATCHNOTES-1.2.1.md)
 
 > **Use `fps 1` in a raid.** With DLSS, FSR or standalone Frame Warp, Tarkov’s counter shows submitted FPS, base FPS, frame times and input-to-present delay. See [Checking performance](#checking-performance).
 
 ## Compatibility checker
 
-**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.0/NativeFrameGen-Checker-1.2.0.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
+**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
 
 **Available** means a runtime check passed on this GPU and driver. **Unavailable** means a requirement was missing. **Check in game** covers features such as DLAA that need the game’s renderer for confirmation. **Unverified** indicates a failed check, such as a missing DLL. The checker leaves game settings alone and measures no in-raid frame rates.
 
@@ -40,6 +40,8 @@ The plugin checks NVIDIA and Intel support independently at startup and again on
 
 Frame generation stays active in local first-person raids, including magnified scopes, inventory, looting and in-raid menus. Opening or closing a menu resets interpolation history. If the game loses focus or the raid camera stops rendering, the plugin hides its output and keeps the session ready to resume. There is no 10-second timeout. Leaving the raid or turning off both frame generation and Frame Warp releases the session.
 
+**Visit Trader and subtitles** — Tarkov handles trader visits and the tutorial intro directly. During raid dialogue, cutscenes or visible subtitles, the plugin pauses capture and hides its output. Capture resumes with fresh camera history when gameplay returns. Your graphics preferences stay saved.
+
 The scope uses the main camera's motion and depth, so check for artifacts around the lens. If the HUD looks distorted, disable Frame Warp first. If needed, try disabling **Advanced → SeparateHUD** too. Frame Warp requires SeparateHUD. If the log reports suspension, switch to Off and save, then reselect a mode and save.
 
 ## NVIDIA Reflex 2 (Frame Warp)
@@ -68,6 +70,8 @@ The mod chooses the frame count and uses NVIDIA NGX for interpolation. It does n
 ## NVIDIA DLAA
 
 In **Settings → Graphics**, set **NVIDIA DLSS** to **Quality**, enable **NVIDIA DLAA** below **Frame Generation**, then press **Save**. The toggle is off by default and appears on NVIDIA systems running Direct3D 11. It requires working DLSS in Tarkov. You can leave frame generation off or pair DLAA with any available frame generation mode.
+
+The plugin applies DLAA only to the local first-person raid camera. It leaves other cameras at Tarkov’s settings. If a cutscene borrows the raid camera, the plugin leaves its existing upscaler in place until gameplay resumes.
 
 DLAA renders at the output resolution. At 2560 × 1440, for example, the GPU shades all 2560 × 1440 pixels instead of the 1707 × 960 input used by DLSS Quality on the test system. This can reduce base FPS. The game still displays **Quality**. Selecting another DLSS mode or FSR suspends the override and preserves the preference. Uncheck **NVIDIA DLAA** and save to restore normal Quality upscaling.
 
@@ -103,6 +107,8 @@ Search `BepInEx/LogOutput.log` for `Native Frame Generation`. Compare `game fram
 
 To check session reuse, open your inventory for 20 seconds and close it without changing graphics settings. With debug logging enabled, look for `Capturing in-raid menu frames` or a camera wait message followed by `Capturing first-person frames`. There should be no `Closing frame generation session` or new `Starting` entry during that sequence.
 
+To check subtitle handling, enable **DebugLogging** and try **Visit Trader**, then the tutorial opening. The trader world should log `Capture disabled during trader visits` with a frame generation mode selected. During a raid, look for `Capture paused for dialogue or a cutscene` or `Capture paused for subtitles`, followed by `Capturing first-person frames` after playback. The intro video can run before a raid exists, in which case capture stays idle.
+
 In Dynamic mode, look for `Dynamic target` and the latest multiplier. The multiplier can change between consecutive inputs. Use `submitted/s` to check the average over the sample period.
 
 Start at 2x. At 90 game FPS a 180 Hz display already has room for only one extra frame per input. Additional generation costs GPU time and can increase input delay. The tests below measure synthetic output and submissions. In-raid smoothness, latency, optics, HUD quality and the live dropdown still need game testing.
@@ -134,7 +140,7 @@ Keep the project under `<SPT>/Development`. Use PowerShell 7.3+, a .NET 10 SDK o
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs, exercises the presenter in a hidden window and packages the mod as `artifacts/NativeFrameGen-1.2.0.zip` and `artifacts/NativeFrameGen.zip`. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs, exercises the presenter in a hidden window and packages the mod as `artifacts/NativeFrameGen-1.2.1.zip` and `artifacts/NativeFrameGen.zip`. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
 For a complete release ZIP, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"` using the signed NVIDIA 310.7.0 runtime. The build checks its hash and signature, includes it under `FrameWarp/` and uses it for `-Test` and `-Deploy`. Omitting the parameter produces a development ZIP without Frame Warp. The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA and delayed camera input. The tests cannot measure end-to-end latency or confirm live raid behavior.
 

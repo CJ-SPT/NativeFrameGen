@@ -6,7 +6,6 @@ using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Unity.IL2CPP;
 using BepInEx.Unity.IL2CPP.Utils.Collections;
-using Comfort.Common;
 using EFT;
 using EFT.CameraControl;
 using HarmonyLib;
@@ -19,7 +18,7 @@ using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
-[BepInPlugin(Id, "Native Frame Generation", "1.2.0")]
+[BepInPlugin(Id, "Native Frame Generation", "1.2.1")]
 [BepInDependency("com.sptushonka.core", "5.0.0")]
 public sealed class Plugin : BasePlugin
 {
@@ -125,6 +124,7 @@ public sealed class Plugin : BasePlugin
     // until the raid ends or its configuration changes, regardless of gap length.
     private void PauseCapture(string state)
     {
+        _prepared = -1;
         if (_capture != null && !_current.IsIntel()) _counter?.Refresh(null, Time.realtimeSinceStartup);
         _capture?.Pause();
         _pendingFormat = null;
@@ -140,6 +140,19 @@ public sealed class Plugin : BasePlugin
         if (!_debugLogging.Value || _state == state) return;
         _state = state;
         Log.LogInfo(state);
+    }
+
+    private Player? CapturePlayer()
+    {
+        var raid = RaidContext.Read();
+        if (raid.CanRender) return raid.Player;
+        if (raid.Player == null)
+        {
+            Stop();
+            Waiting(raid.Reason ?? "Waiting for an active first-person raid.");
+        }
+        else PauseCapture(raid.Reason!);
+        return null;
     }
 
     internal void Update()
@@ -170,13 +183,7 @@ public sealed class Plugin : BasePlugin
                 return;
             }
             if (_failed) return;
-            if (!Singleton<GameWorld>.Instantiated || Singleton<GameWorld>.Instance is not { } world ||
-                world.TryCast<HideoutGameWorld>() != null || world.MainPlayer is not { IsYourPlayer: true } player)
-            {
-                Stop();
-                Waiting("Waiting for an active first-person raid.");
-                return;
-            }
+            if (CapturePlayer() is not { } player) return;
             if (Availability.DisplayIssue(SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
                 SystemInfo.usesReversedZBuffer, _sdr, Screen.fullScreenMode == FullScreenMode.ExclusiveFullScreen) is { } displayIssue)
             {
@@ -382,6 +389,8 @@ public sealed class Plugin : BasePlugin
         if (_prepared != Time.frameCount || _capture == null || _mode.Value != _current) return;
         try
         {
+            // Async UI and timeline updates can start playback after LateUpdate.
+            if (CapturePlayer() == null) return;
             if (!_capture.EndFrame(_jitter?.JitterPixelSpace ?? Vector2.zero, _view, _targetFps.Value)) return;
             ++_sent;
             if (!_view.Menu && _startupFrames <= 120) ++_startupFrames;

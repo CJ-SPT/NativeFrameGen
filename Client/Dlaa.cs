@@ -45,6 +45,14 @@ internal sealed class Dlaa(ConfigEntry<bool> enabled, ConfigEntry<bool> debug, M
         }
     }
 
+    private static bool IsRaidCamera(FeatureContext? context)
+    {
+        // Don't load assets or create a camera manager from inside the factory.
+        var data = RenderStackDataContainer._instance;
+        return context != null && data && data.FpsCamera && context.CameraType == data.FpsCamera &&
+               context.Camera is { } camera && camera && camera == CameraManager._instance?.Camera;
+    }
+
     private static bool Create(DlssProfile __instance, FeatureContext __0, ref IUpscaler __result)
     {
         var owner = _active;
@@ -52,6 +60,7 @@ internal sealed class Dlaa(ConfigEntry<bool> enabled, ConfigEntry<bool> debug, M
             __instance._quality != Quality.Quality) return true;
         try
         {
+            if (!IsRaidCamera(__0) || !RaidContext.Read().CanRender) return true;
             // Match build 48982's factory without re-entering the patched virtual method.
             var copy = owner.Copy(__instance);
             if (copy._quality != Native) throw new InvalidOperationException("DLAA profile lost its quality setting.");
@@ -92,6 +101,14 @@ internal sealed class Dlaa(ConfigEntry<bool> enabled, ConfigEntry<bool> debug, M
                 _creationError = null;
                 throw new InvalidOperationException("DLAA profile creation failed.", error);
             }
+            // Never switch a borrowed FPS camera's upscaler at a subtitle
+            // boundary. SetUpscaler disposes the renderer and its targets.
+            if (!RaidContext.Read().CanRender)
+            {
+                _evaluatedRenderer = 0;
+                Status = default;
+                return;
+            }
             if (requested || _profiles.Count > 0) Refresh(requested);
             Status = ReadFirstPerson();
             if (!debug.Value) _reported = null;
@@ -125,9 +142,11 @@ internal sealed class Dlaa(ConfigEntry<bool> enabled, ConfigEntry<bool> debug, M
         for (int i = 0, count = cameras.Count; i < count; ++i)
         {
             var camera = cameras[i];
-            var dlss = camera?._upscaler?.TryCast<DlssUpscaler>();
+            // Still allow restoration of our own profiles after a camera swap.
+            if (camera == null || (useNative && !IsRaidCamera(camera._context))) continue;
+            var dlss = camera._upscaler?.TryCast<DlssUpscaler>();
             var profile = dlss?._profile;
-            if (camera == null || dlss == null || profile == null) continue;
+            if (dlss == null || profile == null) continue;
             if (profile._quality == Native)
             {
                 foreach (var pair in _profiles)

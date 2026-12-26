@@ -85,7 +85,7 @@ struct App {
             box(dc,rect(x,y,32,27),i==2 ? mint : RGB(39,125,119),4);
             box(dc,rect(x+3,y+3,26,21),navy,2);
         }
-        text(dc,rect(94,11,500,24),L"NATIVE FRAME GENERATION   /   1.2.0",badge,mint);
+        text(dc,rect(94,11,500,24),L"NATIVE FRAME GENERATION   /   1.2.1",badge,mint);
         text(dc,rect(93,30,500,43),L"Compatibility checker",title,white);
         text(dc,rect(569,24,293,36),L"SPT 4.1.x   /   5.0.x",medium,RGB(212,224,236),
              DT_RIGHT|DT_VCENTER|DT_SINGLELINE);
