@@ -19,7 +19,7 @@ using UnityEngine.Rendering;
 namespace NativeFrameGen;
 
 [BepInPlugin(Id, "Native Frame Generation", "1.2.1")]
-[BepInDependency("com.sptushonka.core", "5.0.0")]
+[BepInDependency("com.sptushonka.core", "~5.0.0")]
 public sealed class Plugin : BasePlugin
 {
     private const string Id = "com.cj.nativeframegen";
