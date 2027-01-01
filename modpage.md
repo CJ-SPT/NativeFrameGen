@@ -2,11 +2,11 @@
 
 ### About
 
-**Version 1.2.1** · SPT 5.0.x and 4.1.x · Windows x64 · Client only · Experimental
+**Version 1.2.2** · SPT 5.0.x and 4.1.x · Windows x64 · Client only · Experimental
 
 > **Check compatibility before installing the mod.**
 >
-> [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip), extract the entire ZIP into its own folder and run `NativeFrameGen-Checker.exe`. Select the GPU Tarkov uses to see which features and multipliers your system supports. You can run the checker without SPT or the mod installed.
+> [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.2/NativeFrameGen-Checker-1.2.2.zip), extract the entire ZIP into its own folder and run `NativeFrameGen-Checker.exe`. Select the GPU Tarkov uses to see which features and multipliers your system supports. You can run the checker without SPT or the mod installed.
 
 Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** frame generation to **Settings → Graphics**. You can keep your preferred upscaler, use **NVIDIA DLAA** at native resolution or try **NVIDIA Reflex 2 (Frame Warp)** on a compatible RTX setup.
 
@@ -14,18 +14,18 @@ Native Frame Generation adds **AMD FSR**, **NVIDIA DLSS** and **Intel XeSS** fra
 
 | Your SPT install | Download | Target build |
 | --- | --- | --- |
-| **5.0.x** | [NativeFrameGen-1.2.1.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-1.2.1.zip) | SPT 5.0.0 · EFT 48982 |
-| **4.1.x** | [NativeFrameGen-1.2.1-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-1.2.1-SPT-4.1.x.zip) | SPT 4.1.7 · EFT 40743 |
+| **5.0.x** | [NativeFrameGen-1.2.2.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.2/NativeFrameGen-1.2.2.zip) | SPT 5.0.0 · EFT 48982 |
+| **4.1.x** | [NativeFrameGen-1.2.2-SPT-4.1.x.zip](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.2/NativeFrameGen-1.2.2-SPT-4.1.x.zip) | SPT 4.1.7 · EFT 40743 |
 
 Install **one mod ZIP**. The two clients use different versions of Unity and BepInEx. Both builds include the required frame generation libraries and NVIDIA’s Frame Warp runtime. Keep the checker outside your SPT plugins folder.
 
-#### What changed in 1.2.1?
+#### What changed in 1.2.2?
 
-- **Visit Trader** uses Tarkov’s own rendering for the entire visit.
-- **Frame generation and Frame Warp** pause during dialogue and cutscenes, then resume automatically. The SPT 5.0.x build also checks for the tutorial intro and visible subtitles.
-- **Camera changes** discard old depth and motion data before capture resumes.
+- **Frame Warp** is back in the SPT 5.0.x ZIP. Both release packages now require the verified NVIDIA runtime.
+- **DirectX 12 error `0x887E0003`** on SPT 5.0.x triggers a retry with the Windows runtime for DLSS frame generation, XeSS and Frame Warp. To use FSR frame generation, [repair the game runtime](https://github.com/CJ-SPT/NativeFrameGen/blob/V1.2.2/README.md#checker-passes-but-the-game-reports-0x887e0003).
+- **RTSS compatibility** on SPT 5.0.x now matches 4.1.x. Start RTSS before Tarkov to use Direct3D 11 for the final display step with Frame Warp, DLSS or FSR.
 
-[Full 1.2.1 patch notes](https://github.com/CJ-SPT/NativeFrameGen/releases/tag/V1.2.1)
+[Full 1.2.2 patch notes](https://github.com/CJ-SPT/NativeFrameGen/releases/tag/V1.2.2)
 
 #### Which mode should I use?
 
@@ -45,7 +45,7 @@ Frame generation runs in local raids, including magnified scopes, inventory, loo
 
 #### Check compatibility first
 
-1. [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip) and extract it outside your SPT folder. Keep the `runtimes` folder next to the EXE.
+1. [Download the Windows Compatibility Checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.2/NativeFrameGen-Checker-1.2.2.zip) and extract it outside your SPT folder. Keep the `runtimes` folder next to the EXE.
 2. Run `NativeFrameGen-Checker.exe`. If you have multiple graphics cards, select the one Tarkov uses.
 3. Look for **Available** next to the feature you want to use. **Unavailable** means a requirement is missing. **Check in game** means Tarkov must confirm support. If you see **Unverified**, check that you extracted the entire ZIP and that your graphics driver is up to date.
 
@@ -131,11 +131,13 @@ DLSS upscaling can work on cards without DLSS Frame Generation support. Check yo
 
 Magnified optics share motion and depth data with the main camera. You may see artifacts around the lens or reticle. If disabling Frame Warp doesn’t resolve HUD distortion, try disabling **Advanced → SeparateHUD** in BepInEx Configuration Manager. Frame Warp requires SeparateHUD, so re-enable it before trying Frame Warp again.
 
-#### What if I crash on spawn with RTSS or MSI Afterburner?
+#### What if I crash during a raid with RTSS or MSI Afterburner?
 
-On **SPT 4.1.x**, FSR and DLSS automatically use Direct3D 11 for the final display step when the mod detects RTSS at capture startup. XeSS still uses its Direct3D 12 proxy.
+Frame Warp can run by itself. To test with the presenter fully disabled, turn off both **Frame Generation** and **Frame Warp**, then save. DLAA can stay on.
 
-If crashes continue on either build, try the native Direct3D 12 overlay renderer in **RivaTuner Statistics Server (RTSS)**. Close Tarkov and exit RTSS. In the RTSS folder, back up `Profiles\EscapeFromTarkov.exe.cfg` if it exists. Create it if needed. Set this option in the existing section or add both lines if the section is missing.
+Start RTSS before Tarkov. Both **SPT 5.0.x** and **SPT 4.1.x** use Direct3D 11 for the final display step when the mod detects RTSS at capture startup. This covers standalone Frame Warp, DLSS and FSR. XeSS still uses Intel's Direct3D 12 proxy. On SPT 5.0.x, look for `RTSS detected. Using Direct3D 11 for final presentation.` in `BepInEx/LogOutput.log`.
+
+For XeSS or earlier SPT 5 releases, try the native Direct3D 12 overlay renderer in **RivaTuner Statistics Server (RTSS)**. Close Tarkov and exit RTSS. In the RTSS folder, back up `Profiles\EscapeFromTarkov.exe.cfg` if it exists. Create it if needed. Set this option in the existing section or add both lines if the section is missing.
 
 ```ini
 [RendererDirect3D12]
@@ -151,6 +153,10 @@ You can use ReShade with frame generation. Effects applied after the game frame 
 If the game crashes on raid load, save `BepInEx/LogOutput.log`, `ReShade.log` and any Unity crash report before restarting. Try the same raid once with ReShade fully unloaded and include the result, ReShade version and preset in your report.
 
 #### What if frame generation stops working?
+
+If the checker passes but SPT 5 reports `0x887E0003`, close the game and check `D3D12\D3D12Core.dll` in the folder containing `EscapeFromTarkov.exe`. Restore it from the same game build if missing or mismatched, then restart. See the [DirectX 12 repair steps](https://github.com/CJ-SPT/NativeFrameGen/tree/master#checker-passes-but-the-game-reports-0x887e0003).
+
+If your older SPT 5 archive has nine files, close the game and extract the full 1.2.2 mod ZIP. That restores `BepInEx\plugins\NativeFrameGen\FrameWarp\nvngx_latewarp.dll`. The DirectX error has a separate cause.
 
 If the log says `Frame generation suspended`, switch the setting off, save, then switch it back on and save again.
 

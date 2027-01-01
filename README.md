@@ -1,8 +1,8 @@
 # Native Frame Generation for SPT 4.1.x
 
-**1.2.1 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
+**1.2.2 · Windows x64 · SPT 4.1.7 · EFT 0.16.9.5.40743 · Unity 2022.3.43f1 · BepInEx 5**
 
-Experimental client port. [Forge description](modpage.md) · [Changes in 1.2.1](PATCHNOTES-1.2.1.md) · [Port notes](PATCHNOTES-1.1.0.md)
+Experimental client port. [Forge description](modpage.md) · [Changes in 1.2.2](PATCHNOTES-1.2.2.md) · [Port notes](PATCHNOTES-1.1.0.md)
 
 Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `master`. Use the ZIP built for your install.
 
@@ -10,7 +10,7 @@ Branch `spt-4.1.x` builds the Mono client. The SPT 5 IL2CPP client lives on `mas
 
 ## Compatibility checker
 
-**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
+**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.2/NativeFrameGen-Checker-1.2.2.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
 
 **Available** means a runtime check passed on this GPU and driver. **Unavailable** means a requirement was missing. **Check in game** covers features such as DLAA that need the game’s renderer for confirmation. **Unverified** indicates a failed check, such as a missing DLL. The checker leaves game settings alone and measures no in-raid frame rates.
 
@@ -18,7 +18,7 @@ The [standalone checker source](https://github.com/CJ-SPT/NativeFrameGen/tree/ma
 
 ## Installation
 
-Close SPT and extract `NativeFrameGen-1.2.1-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all ten files in `BepInEx/plugins/NativeFrameGen/`, including the `FrameWarp` subfolder. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
+Close SPT and extract `NativeFrameGen-1.2.2-SPT-4.1.x.zip` into the SPT 4.1.x root. Keep all ten files in `BepInEx/plugins/NativeFrameGen/`, including the `FrameWarp` subfolder. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
 
 ## Graphics settings
 
@@ -138,9 +138,13 @@ The managed plugin targets .NET Standard 2.1. It references the local Unity, Bep
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs and packages `artifacts/NativeFrameGen-1.2.1-SPT-4.1.x.zip` and `artifacts/NativeFrameGen-SPT-4.1.x.zip` after testing. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs and runs the tests before packaging. The suite resolves the client's game references, checks settings and save callbacks, installs and removes the Harmony patches on Unity Mono, and runs the native presenter in a hidden window. The isolated Mono host has no Unity scene. Its JIT can log unbound engine calls while compiling methods. It does not invoke the camera or UI engine code. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
-For a complete release ZIP, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"` using the signed NVIDIA 310.7.0 runtime. The build checks its hash and signature, includes it under `FrameWarp/` and uses it for `-Test` and `-Deploy`. Omitting the parameter produces a development ZIP without Frame Warp. The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA, delayed camera input, NGX reuse and the Direct3D 11 presentation path. The tests cannot measure end-to-end latency or confirm live raid behavior.
+The build looks for NVIDIA's 310.7.0 runtime at `<SPT>/BepInEx/plugins/NativeFrameGen/FrameWarp/nvngx_latewarp.dll`. To use another copy, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"`. The build verifies the signature and hash before using the DLL for tests, packaging and deployment. A failed check stops the build.
+
+With the verified runtime, the build writes `artifacts/NativeFrameGen-1.2.2-SPT-4.1.x.zip` and `artifacts/NativeFrameGen-SPT-4.1.x.zip` with all ten files, plus the separate `artifacts/NativeFrameGen-RTSS.zip`. If no runtime is installed or supplied, the build writes only `artifacts/NativeFrameGen-dev-SPT-4.1.x.zip` without Frame Warp and leaves existing release ZIPs untouched.
+
+The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA, delayed camera input, NGX reuse and the Direct3D 11 presentation path. The tests cannot measure end-to-end latency or confirm live raid behavior.
 
 [Sdk.ps1](Sdk.ps1) caches pinned [AMD FidelityFX SDK v2.0.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.0.0) and [NVIDIA DLSS SDK 310.9.16](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689) components after checking hashes and runtime signatures. The release includes [AMD's notice](AMD-LICENSE.md) and the [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). This software contains source code provided by NVIDIA Corporation. Review the SDK distribution and attribution terms before publication.
 

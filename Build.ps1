@@ -4,6 +4,11 @@ param([switch]$Test, [switch]$Deploy, [string]$FrameWarpRuntime)
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'The renderer needs the Windows SDK and MSVC x64.' }
 $game = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$relative = 'BepInEx\plugins\NativeFrameGen'
+if (-not $FrameWarpRuntime) {
+    $installed = Join-Path $game $relative 'FrameWarp\nvngx_latewarp.dll'
+    if (Test-Path -LiteralPath $installed -PathType Leaf) { $FrameWarpRuntime = $installed }
+}
 if ($FrameWarpRuntime) { $FrameWarpRuntime = (Resolve-Path -LiteralPath $FrameWarpRuntime).Path }
 $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -24,10 +29,11 @@ try {
     }
     . .\Sdk.ps1
     # The same signed runtime is used for tests, packaging and local deployment.
+    $warpHash = '4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2'
     if ($FrameWarpRuntime) {
         $signature = Get-AuthenticodeSignature -LiteralPath $FrameWarpRuntime
         if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike 'CN=NVIDIA Corporation,*' -or
-            (Get-FileHash -LiteralPath $FrameWarpRuntime).Hash -ne '4CD075C1602458F731480DB39C8C84965FB15C36E77C5ECC3304A6C199A893D2') {
+            (Get-FileHash -LiteralPath $FrameWarpRuntime).Hash -ne $warpHash) {
             throw 'Expected NVIDIA-signed nvngx_latewarp.dll 310.7.0.'
         }
     }
@@ -103,39 +109,48 @@ try {
         Invoke-FrameTest 'artifacts' 'intel-pacing.txt' @('--pace','--intel')
     }
 
-    $relative = 'BepInEx\plugins\NativeFrameGen'
-    $stage = Join-Path $PSScriptRoot 'artifacts\release' $relative
+    $stageDir = if ($FrameWarpRuntime) { 'artifacts\release' } else { 'artifacts\dev' }
+    $stage = Join-Path $PSScriptRoot $stageDir $relative
     [void][IO.Directory]::CreateDirectory($stage)
     $outputs = @('.\Client\bin\Release\netstandard2.1\NativeFrameGen.dll',
                  '.\artifacts\NativeFrameGen.Bridge.dll', $amd, '.\AMD-LICENSE.md',
                  $nvidia, (Join-Path $ngx 'NVIDIA-LICENSE.txt'), $xeLicense) + $xeRuntimes
     Copy-Item -LiteralPath $outputs -Destination $stage -Force
     # Package only this build's files. Stale DLLs in staging must never enter the ZIP.
-    $archivePath = Join-Path $PSScriptRoot 'artifacts\NativeFrameGen-SPT-4.1.x.zip'
-    $stream = [IO.File]::Create($archivePath)
+    $names = @($outputs | ForEach-Object { Split-Path -Leaf $_ })
+    if ($FrameWarpRuntime) {
+        $warpName = 'FrameWarp/nvngx_latewarp.dll'
+        $stagedWarp = Join-Path $stage $warpName
+        [void][IO.Directory]::CreateDirectory("$stage\FrameWarp")
+        if ($FrameWarpRuntime -ne $stagedWarp) { Copy-Item -LiteralPath $FrameWarpRuntime -Destination $stagedWarp -Force }
+        if ((Get-FileHash -LiteralPath $stagedWarp).Hash -ne $warpHash) { throw 'Frame Warp runtime changed during the build.' }
+        $names += $warpName
+    }
+    $temporary = Join-Path $stage "$([IO.Path]::GetRandomFileName()).zip"
     try {
-        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create)
+        $zip = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
         try {
             $prefix = 'BepInEx/plugins/NativeFrameGen'
-            foreach ($file in $outputs) {
-                $name = Split-Path -Leaf $file
+            foreach ($name in $names) {
                 [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $stage $name), "$prefix/$name")
             }
-            if ($FrameWarpRuntime) {
-                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $zip, $FrameWarpRuntime, "$prefix/FrameWarp/nvngx_latewarp.dll")
-            } else {
-                Write-Warning 'Building without Frame Warp. Supply -FrameWarpRuntime for the complete release ZIP.'
-            }
         } finally { $zip.Dispose() }
-    } finally { $stream.Dispose() }
-    $version = [Reflection.AssemblyName]::GetAssemblyName("$stage\NativeFrameGen.dll").Version.ToString(3)
-    $package = "$PSScriptRoot\artifacts\NativeFrameGen-$version-SPT-4.1.x.zip"
-    Copy-Item -LiteralPath $archivePath -Destination $package -Force
-    Write-Output "Built $package"
-    # RTSS owns these per-application settings. Keep them out of the game and -Deploy.
-    Compress-Archive -LiteralPath .\Compatibility\RTSS\EscapeFromTarkov.exe.cfg, .\Compatibility\RTSS\README.txt -DestinationPath .\artifacts\NativeFrameGen-RTSS.zip -Force
-    Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen-RTSS.zip"
+        if ($FrameWarpRuntime) {
+            $version = [Reflection.AssemblyName]::GetAssemblyName("$stage\NativeFrameGen.dll").Version.ToString(3)
+            $package = "$PSScriptRoot\artifacts\NativeFrameGen-$version-SPT-4.1.x.zip"
+            Copy-Item -LiteralPath $temporary -Destination "$PSScriptRoot\artifacts\NativeFrameGen-SPT-4.1.x.zip" -Force
+            # Keep RTSS settings separate from the game and -Deploy.
+            Compress-Archive -LiteralPath .\Compatibility\RTSS\EscapeFromTarkov.exe.cfg, .\Compatibility\RTSS\README.txt -DestinationPath .\artifacts\NativeFrameGen-RTSS.zip -Force
+            Write-Output "Built $PSScriptRoot\artifacts\NativeFrameGen-RTSS.zip"
+        } else {
+            $package = "$PSScriptRoot\artifacts\NativeFrameGen-dev-SPT-4.1.x.zip"
+            Write-Warning 'Development build without Frame Warp. Release ZIPs are unchanged. Supply -FrameWarpRuntime to build a release.'
+        }
+        [IO.File]::Move($temporary, $package, $true)
+        Write-Output "Built $package"
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    }
     if ($Deploy) {
         $exe = Join-Path $game 'EscapeFromTarkov.exe'
         if (Get-Process EscapeFromTarkov -ErrorAction SilentlyContinue | Where-Object { !$_.Path -or $_.Path -eq $exe }) {
@@ -147,7 +162,7 @@ try {
         if ($FrameWarpRuntime) {
             [void][IO.Directory]::CreateDirectory("$dest\FrameWarp")
             $warpTarget = "$dest\FrameWarp\nvngx_latewarp.dll"
-            if ($FrameWarpRuntime -ne $warpTarget) { Copy-Item -LiteralPath $FrameWarpRuntime -Destination $warpTarget -Force }
+            if ($FrameWarpRuntime -ne $warpTarget) { Copy-Item -LiteralPath $stagedWarp -Destination $warpTarget -Force }
         }
         Write-Output "Deployed to $dest"
     }

@@ -14,7 +14,7 @@ using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
-[BepInPlugin(Id, "Native Frame Generation", "1.2.1")]
+[BepInPlugin(Id, "Native Frame Generation", "1.2.2")]
 [BepInDependency("com.SPT.core", "4.1.0")]
 [BepInDependency(HollywoodCam.Id, BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
