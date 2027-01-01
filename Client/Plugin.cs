@@ -18,7 +18,7 @@ using UnityEngine.Rendering;
 
 namespace NativeFrameGen;
 
-[BepInPlugin(Id, "Native Frame Generation", "1.2.1")]
+[BepInPlugin(Id, "Native Frame Generation", "1.2.2")]
 [BepInDependency("com.sptushonka.core", "~5.0.0")]
 public sealed class Plugin : BasePlugin
 {
@@ -69,7 +69,7 @@ public sealed class Plugin : BasePlugin
                     "NVIDIA DLSS Frame Generation unavailable. Check driver, GPU and GPU scheduling.");
             }
         }
-        catch (Exception ex) { Log.LogWarning($"NVIDIA modes unavailable. AMD FSR remains selectable. {ex.Message}"); }
+        catch (Exception ex) { Log.LogWarning($"NVIDIA modes unavailable. {ex.Message}"); }
         int maxIntel = 0;
         try
         {
@@ -79,7 +79,11 @@ public sealed class Plugin : BasePlugin
                 "Intel XeSS Frame Generation unavailable on this GPU or driver.");
         }
         catch (Exception ex) { Log.LogWarning($"Intel XeSS modes unavailable. {ex.Message}"); }
-        var choices = Availability.Modes(max, maxIntel);
+        bool invalidRedist = _bridge?.InvalidRedist == true;
+        if (invalidRedist)
+            Log.LogWarning(Availability.RedistIssue + (max >= 2 || maxIntel >= 2
+                ? " Available modes use the Windows DirectX 12 runtime." : ""));
+        var choices = Availability.Modes(max, maxIntel, !invalidRedist);
         _mode = new ModeSetting(Config, choices);
         _targetFps = Availability.BindTarget(Config);
         _hud = Config.Bind("Advanced", "SeparateHUD", true, "Supply the pre-UI scene. Disable if HUD extraction causes artifacts.");
@@ -288,6 +292,8 @@ public sealed class Plugin : BasePlugin
                 if (_debugLogging.Value)
                     Log.LogInfo($"Starting {_current} capture, {size.x}x{size.y} to {w}x{h}, separate HUD {_hud.Value}.");
                 _capture.Initialize(GetForegroundWindow(), shader);
+                if (_bridge.D3D11Output)
+                    Log.LogInfo("RTSS detected. Using Direct3D 11 for final presentation.");
                 if (warp)
                 {
                     _lastWarp = default;

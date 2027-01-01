@@ -17,6 +17,14 @@ using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 #include "Dlaa.h"
 
+#ifdef NFG_INVALID_REDIST
+// Only the second test EXE requests an unavailable Agility runtime. The
+// regular presenter and the game's D3D12 directory remain untouched.
+#include <d3d12.h>
+extern "C" __declspec(dllexport) const UINT D3D12SDKVersion = 699;
+extern "C" __declspec(dllexport) const char* D3D12SDKPath = ".\\MissingAgilitySDK\\";
+#endif
+
 static int fail(const char* condition, int line) {
     char message[512]{};
     NfgError(message, sizeof(message));
@@ -362,9 +370,13 @@ int wmain(int argc, wchar_t** argv) {
     const bool dynamic = argc>2 && std::wcscmp(argv[argc-2],L"--dynamic")==0;
     const bool longGap = argc>1 && std::wcscmp(argv[1],L"--long-gap")==0;
     if (dynamic && checkDynamic()) return 1;
-    const bool rtss=argc>2 && std::wcscmp(argv[argc-2],L"--rtss")==0;
+    auto hasOption = [&](const wchar_t* option) {
+        for (int i=1; i<argc; ++i) if (!std::wcscmp(argv[i],option)) return true;
+        return false;
+    };
+    const bool rtss=hasOption(L"--rtss");
     const bool visible=rtss || (argc>1 && std::wcscmp(argv[1],L"--display")==0);
-    const bool concurrent=visible || (argc>1 && std::wcscmp(argv[1],L"--concurrent")==0);
+    const bool concurrent=visible || hasOption(L"--concurrent");
     const bool panDlaa=argc==5 && std::wcscmp(argv[1],L"--pace-dlaa")==0;
     const bool stress=panDlaa || concurrent || (argc>1 && std::wcscmp(argv[1],L"--pace")==0);
     const bool nvidia=argc>1 && std::wcscmp(argv[argc-1],L"--nvidia")==0;
@@ -373,7 +385,7 @@ int wmain(int argc, wchar_t** argv) {
     const bool intel=argc>1 && std::wcscmp(argv[argc-1],L"--intel")==0;
     const bool dlaa=panDlaa || (argc>2 && std::wcscmp(argv[1],L"--dlaa")==0);
     const bool balanced=argc>2 && std::wcscmp(argv[1],L"--balanced")==0;
-    const bool fullHD=(stress && !panDlaa) || balanced;
+    const bool fullHD=(stress && !panDlaa && !(warp && concurrent)) || balanced;
     const UINT w=fullHD?1920:2560, h=fullHD?1080:1440;
     const UINT rw=dlaa?w:balanced?1114:stress?1129:1505, rh=dlaa?h:balanced?626:stress?635:847;
     for (DWORD i=0;; ++i) {
@@ -453,6 +465,23 @@ int wmain(int argc, wchar_t** argv) {
     ComPtr<IDXGIAdapter> adapter;
     DXGI_ADAPTER_DESC gpu{};
     TEST(SUCCEEDED(dev.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&gpu)));
+#ifdef NFG_INVALID_REDIST
+    auto hostDevice = [&] { return D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), nullptr); };
+    if (hostDevice() != D3D12_ERROR_INVALID_REDIST) {
+        puts("SKIP: Windows did not reject the missing Agility SDK.");
+        return 0;
+    }
+    TEST(!NfgInvalidRedist());
+    if (!intel && !nvidia) {
+        TEST(!NfgStartV4(runtime,1,window,color.Get(),depth.Get(),motion.Get(),scene.Get()));
+        char reason[512]{};
+        NfgError(reason, sizeof reason);
+        TEST(NfgInvalidRedist() && strstr(reason,"0x887E0003") && strstr(reason,"D3D12Core.dll"));
+        TEST(!NfgStats().captures && hostDevice() == D3D12_ERROR_INVALID_REDIST);
+        puts("PASS: invalid Agility runtime blocks FSR before dispatch and reports the repair.");
+        return 0;
+    }
+#endif
     DlaaTest aa;
     if (dlaa || balanced) {
         if (gpu.VendorId != 0x10de) { puts("SKIP: DLSS importer needs NVIDIA graphics."); return 0; }
@@ -460,6 +489,7 @@ int wmain(int argc, wchar_t** argv) {
         if (result > 0) { puts("SKIP: DLSS importer requires compatible driver and GPU."); return 0; }
         TEST(!result);
     }
+    const bool expect11=!intel && (hasOption(L"--expect-d3d11") || GetModuleHandleW(L"RTSSHooks64.dll"));
     int limit = 1;
     if (intel) {
         int max = NfgIntelMax(runtime, latency, gpu.VendorId, gpu.DeviceId);
@@ -475,6 +505,11 @@ int wmain(int argc, wchar_t** argv) {
         if (!limit && !warp) { puts("SKIP: NVIDIA frame generation unavailable."); return 0; }
         printf("GPU: %ls. NGX maximum %dx\n", gpu.Description,limit);
     }
+#ifdef NFG_INVALID_REDIST
+    TEST(NfgInvalidRedist() && hostDevice() == D3D12_ERROR_INVALID_REDIST);
+#else
+    TEST(!NfgInvalidRedist());
+#endif
     TEST(!NfgStartV4(runtime,0,window,color.Get(),depth.Get(),motion.Get(),nullptr));
     TEST(!NfgStartV4(runtime,DynamicDLSS+1,window,color.Get(),depth.Get(),motion.Get(),nullptr));
     if (dynamic && limit < 3) {
@@ -522,13 +557,14 @@ int wmain(int argc, wchar_t** argv) {
         memcpy(f.projection,&matrix,sizeof(matrix));
         for (int mode : {WarpOnly,2,DynamicDLSS}) {
             if (panDlaa && mode!=DynamicDLSS) continue;
-            if (stress && mode==WarpOnly) continue;
+            if (stress && !concurrent && mode==WarpOnly) continue;
             if (mode == 2 && limit < 2) continue;
             if (mode == DynamicDLSS && limit < 3) continue;
             printf("Testing Frame Warp mode %d\n",mode);
             int id=NfgStartV5(mode==WarpOnly ? nullptr : runtime,mode,window,color.Get(),depth.Get(),
                               motion.Get(),scene.Get(),nullptr,latewarp);
             TEST(id);
+            TEST(bool(NfgD3D11Output())==expect11);
             for (int i=0;i<9;++i) {
                 f.reset=i==0 || i==6;
                 if (dlaa) TEST(aa.render(ctx.Get(),raw.Get(),scene.Get(),depth.Get(),motion.Get(),rw,rh,w,h,f.reset));
@@ -579,7 +615,39 @@ int wmain(int argc, wchar_t** argv) {
                 puts("PASS: Frame Warp fractional pan displacement and stop on both sides.");
                 if (!dlaa && checkNearPan(id, f, ctx.Get(), color.Get(), scene.Get(), depth.Get(), motion.Get())) return 1;
             }
-            if (panDlaa) {
+            if (concurrent) {
+                // Run the game's D3D11 swap chain alongside the worker. Pause
+                // and resume mid-run, including the original-only Warp session.
+                auto before = NfgStats();
+                for (int i=0; i<120; ++i) {
+                    MSG msg{};
+                    while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+                    f.reset = (i%40)==0;
+                    if (f.reset) {
+                        NfgPause(id);
+                        for (int j=0;j<100 && NfgStats().visible;++j) Sleep(2);
+                        TEST(!NfgStats().visible);
+                    }
+                    if (dlaa) TEST(aa.render(ctx.Get(),raw.Get(),scene.Get(),depth.Get(),motion.Get(),rw,rh,w,h,f.reset));
+                    ctx->CopyResource(color.Get(),scene.Get());
+                    ctx->UpdateSubresource(color.Get(),0,&hud,rgba.data()+hud.left,4*w,0);
+                    NfgRender(-id);
+                    int token=NfgFrameV2(id,&f);
+                    XMStoreFloat4x4(&matrix,XMMatrixRotationY(.004f)*flip);
+                    NfgLateCamera(id,token,&matrix._11);
+                    NfgRender(token);
+                    ctx->CopyResource(back.Get(),color.Get());
+                    auto hr=chain->Present(0,DXGI_PRESENT_DO_NOT_WAIT);
+                    TEST(SUCCEEDED(hr) || hr==DXGI_ERROR_WAS_STILL_DRAWING);
+                    Sleep(16);
+                    TEST(!NfgStats().failed);
+                }
+                auto after=NfgStats();
+                TEST(after.realPresents-before.realPresents>60 && NfgWarpStats().originals>stats.originals);
+                TEST((after.extraPresents==before.extraPresents)==(mode==WarpOnly));
+                printf("PASS: concurrent host and D3D%d output, Warp mode %d, %d originals + %d extra.\n",
+                       NfgD3D11Output()?11:12,mode,after.realPresents-before.realPresents,after.extraPresents-before.extraPresents);
+            } else if (panDlaa) {
                 auto render=[&](bool reset) {
                     return aa.render(ctx.Get(),raw.Get(),scene.Get(),depth.Get(),motion.Get(),rw,rh,w,h,reset);
                 };
@@ -601,6 +669,7 @@ int wmain(int argc, wchar_t** argv) {
             for (int j=0;j<100 && NfgStats().visible;++j) Sleep(2);
             TEST(!NfgStats().visible);
             NfgStop();
+            TEST(!NfgD3D11Output());
             TEST(!NfgWarpStats().originals);
             printf("PASS: Frame Warp mode %d, %d originals and %d intermediates warped.\n",mode,stats.originals,stats.extras);
         }
@@ -633,6 +702,7 @@ int wmain(int argc, wchar_t** argv) {
     for (int pass=0; pass<2; ++pass) {
         int id = NfgStartV4(runtime,mode,window,color.Get(),depth.Get(),motion.Get(),pass?nullptr:scene.Get(),latency);
         TEST(id>0);
+        TEST(bool(NfgD3D11Output())==expect11);
         if (intel) TEST(childState(window,false));
         TEST(!NfgFrameV2(id+1,&frame));
         TEST(!NfgFrameV3(id+1,&frame,5.f));
@@ -778,7 +848,7 @@ int wmain(int argc, wchar_t** argv) {
         if (intel) TEST(childState(window,true));
         if (concurrent && !pass) {
             // Exercise Present on the host's D3D11 chain while the worker
-            // presents the copied frames on its own D3D12 chain.
+            // presents the copied frames on its own chain.
             if (visible) TEST(SetWindowPos(window,HWND_TOP,16,16,256,144,SWP_NOACTIVATE|SWP_SHOWWINDOW));
             if (pacing(id,frame,ctx.Get(),back.Get(),scene.Get(),75,false,chain.Get(),view.Get()) ||
                 pacing(id,frame,ctx.Get(),back.Get(),scene.Get(),90,true,chain.Get(),view.Get())) return 1;

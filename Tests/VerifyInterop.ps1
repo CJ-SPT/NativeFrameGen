@@ -106,8 +106,11 @@ try {
         }
         $type = $assembly.MainModule.GetType($ref.DeclaringType.FullName)
         $method = $type.Methods.Where({$_.FullName -eq $ref.FullName})[0]
-        if (!$method -or !$method.HasBody -or
-            !$method.Body.Instructions.Where({$_.Operand.Name -eq 'il2cpp_runtime_invoke'}).Count) {
+        # Newer Il2CppInterop builds use the native InvokeValue path for value types.
+        if (!$method -or !$method.HasBody -or !$method.Body.Instructions.Where({
+            $_.OpCode.Name -eq 'call' -and $_.Operand.DeclaringType.FullName -eq 'Il2CppInterop.Runtime.IL2CPP' -and
+            ($_.Operand.Name -eq 'il2cpp_runtime_invoke' -or ($method.ReturnType.IsValueType -and $_.Operand.Name -eq 'InvokeValue'))
+        }).Count) {
             throw "No native IL2CPP binding for $($ref.FullName)"
         }
         $seen[$name] = $true

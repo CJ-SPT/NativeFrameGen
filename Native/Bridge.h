@@ -53,6 +53,8 @@ static_assert(sizeof(TimingStatsV3) == 44);
 NFG TimingStats NfgTiming();
 NFG TimingStatsV2 NfgTimingV2();
 NFG TimingStatsV3 NfgTimingV3();
+NFG int NfgInvalidRedist();
+NFG int NfgD3D11Output();
 NFG int NfgNvidiaMax(HMODULE runtime, unsigned deviceId);
 NFG int NfgIntelMax(HMODULE runtime, HMODULE latency, unsigned vendorId, unsigned deviceId);
 NFG int NfgStartV4(HMODULE runtime, int mode, HWND window, ID3D11Texture2D* color, ID3D11Texture2D* depth,

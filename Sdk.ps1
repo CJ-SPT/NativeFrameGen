@@ -11,6 +11,17 @@ $files = [ordered]@{
 }
 
 $sdk = Join-Path $PSScriptRoot 'artifacts\sdk'
+# Windows SDK 22621 contains a preview device factory with a different IID
+# and no feature-level argument. Pin the public interface for the bridge.
+$directXHeader = Join-Path $sdk 'directx\d3d12.h'
+if (-not (Test-Path -LiteralPath $directXHeader)) {
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $directXHeader))
+    Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/microsoft/DirectX-Headers/v1.618.2/include/directx/d3d12.h' -OutFile $directXHeader -TimeoutSec 60
+}
+if ((Get-FileHash -LiteralPath $directXHeader -Algorithm SHA256).Hash -ne '9466F282C261408B14252E35950E1F2007F100C75E868E4D36C0630B9EFF8138') {
+    throw "Unexpected hash for $directXHeader. Clear the SDK cache before rebuilding."
+}
+
 foreach ($file in $files.Keys) {
     $dest = Join-Path $sdk ($file -replace '^signedbin/', '')
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))

@@ -117,7 +117,7 @@ function Read-GenerationSelection($choices) {
     return $ctor.Invoke(@($file,$choices))
 }
 foreach ($limit in 0,2,3,4,5,6,9) {
-    $choices = $method.Invoke($null,@($limit,0))
+    $choices = $method.Invoke($null,@($limit,0,$true))
     if ($choices.Length -ne 1+[Math]::Clamp([int]$limit,1,6)+[int]($limit -ge 3)) { throw "Unexpected modes for $limit" }
     if ((10 -in [int[]]$choices) -ne ($limit -ge 3)) { throw 'Dynamic requires NVIDIA MFG.' }
     Set-Content -LiteralPath $cfg -Value '[Graphics]'
@@ -135,7 +135,7 @@ if ([int]$value.GetValue($mode) -ne 1) { throw 'FSR checkbox migration failed.' 
 $value.SetValue($mode,$choices[0])
 if ([int]$value.GetValue((Read-GenerationSelection $choices)) -ne 0) { throw 'Legacy setting overwrote Off.' }
 $value.SetValue($mode,$choices[6])
-$noNvidia = $method.Invoke($null,@(0,0))
+$noNvidia = $method.Invoke($null,@(0,0,$true))
 if ([int]$value.GetValue((Read-GenerationSelection $noNvidia)) -ne 0) { throw 'Unavailable selection should be off.' }
 Write-Output 'PASS: frame layout, supported mode lists, config persistence, migration and unavailable GPU fallback.'
 
@@ -143,7 +143,7 @@ $availability = $plugin.GetType('NativeFrameGen.Availability',$true)
 $value.SetValue($mode,$choices[-1])
 if ([int]$choices[-1] -ne 10 -or $availability.GetMethod('IsIntel',$static).Invoke($null,@($choices[-1])) -or
     (Get-Content -Raw $cfg) -notmatch 'Mode = NVIDIA DLSS \(Dynamic\)') { throw 'Incorrect Dynamic backend or label.' }
-if ([int]$value.GetValue((Read-GenerationSelection $method.Invoke($null,@(2,4)))) -ne 0) {
+if ([int]$value.GetValue((Read-GenerationSelection $method.Invoke($null,@(2,4,$true)))) -ne 0) {
     throw 'Missing NVIDIA MFG must fall back to Off even when XeSS 4x is available.'
 }
 $bindTarget = $availability.GetMethod('BindTarget',$static)
@@ -161,7 +161,7 @@ Write-Output 'PASS: NVIDIA Dynamic routing, fallback, automatic refresh and cust
 
 # Intel IDs 7..9 must survive missing NVIDIA entries and changes in GPU capabilities.
 foreach ($limits in @(@(0,2),@(0,4),@(2,2),@(3,3),@(6,2),@(6,5))) {
-    $xeChoices = $method.Invoke($null,$limits)
+    $xeChoices = $method.Invoke($null,($limits + @($true)))
     $xeCount = [Math]::Min(4,[int]$limits[1])-1
     $xeStart = 1+[Math]::Max(1,[int]$limits[0])+[int]($limits[0] -ge 3)
     if ($xeChoices.Length -ne $xeStart+$xeCount) { throw 'Incorrect Intel mode count.' }
@@ -178,8 +178,19 @@ foreach ($limits in @(@(0,2),@(0,4),@(2,2),@(3,3),@(6,2),@(6,5))) {
 }
 Write-Output 'PASS: independent Intel and NVIDIA capability limits, dropdown mapping, saved labels and fallback.'
 
+$fallback = $method.Invoke($null,@(6,2,$false))
+if (($fallback -join ',') -ne 'Off,DLSS2x,DLSS3x,DLSS4x,DLSS5x,DLSS6x,DLSSDynamic,XeSS2x' -or
+    ($method.Invoke($null,@(0,0,$false)) -join ',') -ne 'Off') {
+    throw 'Invalid D3D12 redist must remove only FSR and preserve the other mode IDs.'
+}
+Set-Content -LiteralPath $cfg -Value "[Graphics]`nMode = AMD FSR (2x)"
+if ([int]$value.GetValue((Read-GenerationSelection $fallback)) -ne 0) {
+    throw 'Saved FSR mode must not silently switch to another backend.'
+}
+Write-Output 'PASS: broken game runtime excludes FSR and leaves supported Windows runtime modes available.'
+
 # The 9070 XT has no NVIDIA modes, so XeSS 2x is dropdown index 2 but native mode 7.
-$amdChoices = $method.Invoke($null,@(0,2))
+$amdChoices = $method.Invoke($null,@(0,2,$true))
 $intel = $amdChoices[2]
 $ft = $plugin.GetType('NativeFrameGen.FrameFeedback',$true)
 $feedback = [Activator]::CreateInstance($ft,$true)
@@ -236,7 +247,7 @@ if ($dirty.GetValue($pending) -or $dlaa.Value -or [int]$value.GetValue($mode) -n
 Write-Output 'PASS: DLAA default, draft, save, reload, independent and combined frame generation settings.'
 
 $issue = $availability.GetMethod('WarpIssue',$static)
-foreach ($choice in $method.Invoke($null,@(6,4))) {
+foreach ($choice in $method.Invoke($null,@(6,4,$true))) {
     $allowed = [int]$choice -in 0,2,3,4,5,6,10
     $inputs = @($choice,$true,$true,$true,$true)
     if ([bool]$issue.Invoke($null,$inputs) -eq $allowed) { throw "Incorrect Frame Warp eligibility for $choice." }

@@ -23,7 +23,7 @@
 #include "PresentTiming.h"
 #include "PresentDeadline.h"
 #include "QueuePacing.h"
-#ifdef NFG_VERIFY_PIXELS
+#if defined(NFG_VERIFY_PIXELS) || defined(NFG_TEST_D3D11_OUTPUT)
 #include "../Tests/PixelCheck.h"
 #endif
 
@@ -42,6 +42,40 @@ void check(HRESULT result, const char* operation) {
 #define HR(x) check((x), #x)
 #define AMD(x) do { auto code = (x); if (code) throw std::runtime_error( \
     std::string(#x) + " returned AMD status " + std::to_string(code)); } while (0)
+
+// The settings probes and session creation both run under gate. Unity uses
+// D3D11, but its EXE still selects an Agility SDK for process-wide D3D12 calls.
+bool invalidRedist{};
+HRESULT createDevice(IDXGIAdapter* adapter, ComPtr<ID3D12Device>& device, bool allowIndependent) {
+    constexpr auto level = D3D_FEATURE_LEVEL_12_0;
+    auto hr = D3D12CreateDevice(adapter, level, IID_PPV_ARGS(&device));
+    if (hr != D3D12_ERROR_INVALID_REDIST) return hr;
+    invalidRedist = true;
+
+    // FidelityFX 3.1.5 can create a context but crash on its first dispatch
+    // if the host runtime is broken. Reject it before loading the context.
+    if (!allowIndependent)
+        throw std::runtime_error("D3D12_ERROR_INVALID_REDIST (0x887E0003). For FSR frame generation, "
+                                 "restore the game's matching D3D12\\D3D12Core.dll and restart.");
+
+    // Request the Windows runtime (no app SDK) only for this device. Never
+    // reconfigure the game, install a singleton or change the adapter.
+    auto getInterface = reinterpret_cast<decltype(&D3D12GetInterface)>(
+        GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12GetInterface"));
+    ComPtr<ID3D12SDKConfiguration1> sdk;
+    ComPtr<ID3D12DeviceFactory> factory;
+    hr = getInterface ? getInterface(CLSID_D3D12SDKConfiguration, IID_PPV_ARGS(&sdk)) : E_NOINTERFACE;
+    if (SUCCEEDED(hr)) hr = sdk->CreateDeviceFactory(0, "", IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr)) hr = factory->SetFlags(D3D12_DEVICE_FACTORY_FLAG_DISALLOW_STORING_NEW_DEVICE_AS_SINGLETON);
+    if (SUCCEEDED(hr)) hr = factory->CreateDevice(adapter, level, IID_PPV_ARGS(&device));
+    if (FAILED(hr)) {
+        char message[256];
+        sprintf_s(message, "D3D12_ERROR_INVALID_REDIST (0x887E0003). Windows D3D12 fallback failed (0x%08lx). "
+                  "Restore the game's matching D3D12\\D3D12Core.dll and restart.", static_cast<unsigned long>(hr));
+        throw std::runtime_error(message);
+    }
+    return hr;
+}
 
 struct Handle {
     HANDLE value = nullptr;
@@ -97,6 +131,49 @@ struct Slot {
 struct Packet { int id = 0; Frame frame{}; UINT presentId{}; FrameTimes times{}; };
 #include "FrameWarp.h"
 
+// RTSS can intercept both Unity's D3D11 Present and the worker's D3D12
+// Present. Keep the final swap chain on D3D11 when its hook is loaded.
+// Only the worker uses this separate context, never Unity's render thread.
+struct Presentation11 {
+    ComPtr<ID3D11Device5> device;
+    ComPtr<ID3D11DeviceContext4> context;
+    ComPtr<ID3D12Fence> transfer;
+    ComPtr<ID3D11Fence> transfer11;
+    Image surface;
+    UINT64 value{};
+
+    void create(IDXGIAdapter* adapter, ID3D12Device* producer, UINT w, UINT h) {
+        ComPtr<ID3D11Device> base;
+        ComPtr<ID3D11DeviceContext> immediate;
+        HR(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, &base, nullptr, &immediate));
+        HR(base.As(&device));
+        HR(immediate.As(&context));
+        surface.create(producer, w, h, colorFormat, device.Get());
+        HR(producer->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&transfer)));
+        Handle handle;
+        HR(producer->CreateSharedHandle(transfer.Get(), nullptr, GENERIC_ALL, nullptr, &handle.value));
+        HR(device->OpenSharedFence(handle.value, IID_PPV_ARGS(&transfer11)));
+    }
+
+    void copy(ID3D12CommandQueue* queue, IDXGISwapChain3* chain) {
+        ComPtr<ID3D11Texture2D> back;
+        // D3D11 rotates the flip buffers behind the index-zero resource.
+        HR(chain->GetBuffer(0, IID_PPV_ARGS(&back)));
+        HR(queue->Signal(transfer.Get(), ++value));
+        HR(context->Wait(transfer11.Get(), value));
+        context->CopyResource(back.Get(), surface.shared.Get());
+#ifdef NFG_TEST_D3D11_OUTPUT
+        // Verify the first original and intermediate, outside the pacing run.
+        if (value <= 3) verifyTransfer(device.Get(), context.Get(), surface.shared.Get(), back.Get());
+#endif
+        HR(context->Signal(transfer11.Get(), ++value));
+        context->Flush();
+        // The next D3D12 write may only reuse the surface after the copy.
+        HR(queue->Wait(transfer.Get(), value));
+    }
+};
+
 class Session {
     // Destroy the device last. DXGI wrappers may drop their device proxy on
     // the last external Release, while slots and fences still own resources.
@@ -136,6 +213,7 @@ class Session {
     Image output;
     ComPtr<ID3D12Resource> preview;
 
+    Presentation11 display11;
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDCompositionTarget> target;
     ComPtr<IDCompositionVisual> visual;
@@ -179,7 +257,17 @@ class Session {
         d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
         d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
         ComPtr<IDXGISwapChain1> chain;
-        HR(factory->CreateSwapChainForComposition(queue.Get(), &d, nullptr, &chain));
+        // Standalone Frame Warp also uses the composition chain (no DLSS required).
+        bool use11 = GetModuleHandleW(L"RTSSHooks64.dll") != nullptr;
+#ifdef NFG_TEST_D3D11_OUTPUT
+        use11 = true;
+#endif
+        if (use11) {
+            display11.create(adapter, device.Get(), w, h);
+            HR(factory->CreateSwapChainForComposition(display11.device.Get(), &d, nullptr, &chain));
+        } else {
+            HR(factory->CreateSwapChainForComposition(queue.Get(), &d, nullptr, &chain));
+        }
         HR(chain.As(&swap));
         HR(DCompositionCreateDevice(nullptr, IID_PPV_ARGS(&composition)));
         HR(composition->CreateTargetForHwnd(window, TRUE, &target));
@@ -361,13 +449,15 @@ class Session {
 
     void copyToBackBuffer(ID3D12Resource* image) {
         ComPtr<ID3D12Resource> dest;
-        HR(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&dest)));
+        if (display11.device) dest = display11.surface.resource;
+        else HR(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&dest)));
         transition(image, common, copySrc);
         transition(dest.Get(), common, D3D12_RESOURCE_STATE_COPY_DEST);
         commands->CopyResource(dest.Get(), image);
         transition(dest.Get(), D3D12_RESOURCE_STATE_COPY_DEST, common);
         transition(image, copySrc, common);
         execute();
+        if (display11.device) display11.copy(queue.Get(), swap.Get());
     }
 
     // Match distinct frame IDs reported by DXGI to our own accepted presents.
@@ -615,8 +705,8 @@ class Session {
         }
         visible = 0;
         try {
-            if (useIntel) {
-                // Include interpolation work the proxy submitted after our copy.
+            if (useIntel || display11.device) {
+                // Drain proxy interpolation or the last D3D11 transfer before teardown.
                 HR(queue->Signal(finished.Get(), completed+1));
                 ++completed;
             }
@@ -627,6 +717,7 @@ class Session {
 
 public:
     int id{};
+    bool presentsOn11() const { return display11.device != nullptr; }
     void start(HMODULE runtime, int mode, HWND host, ID3D11Texture2D* color, ID3D11Texture2D* depth,
                ID3D11Texture2D* motion, ID3D11Texture2D* scene, HMODULE latency, HMODULE warpModule) {
         DWORD process{};
@@ -654,7 +745,7 @@ public:
         HR(base.As(&dxgi));
         ComPtr<IDXGIAdapter> adapter;
         HR(dxgi->GetAdapter(&adapter));
-        HR(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)));
+        check(createDevice(adapter.Get(), device, mode != 1), "D3D12CreateDevice (FL 12_0)");
         D3D12_COMMAND_QUEUE_DESC q{};
         HR(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)));
         for (auto& slot : slots) for (auto& batch : slot.batches) {
@@ -902,13 +993,25 @@ static int probeAdapter(unsigned vendorId, unsigned deviceId, auto probe) {
             HR(adapter->GetDesc1(&desc));
             if (desc.VendorId != vendorId || desc.DeviceId != deviceId) continue;
             ComPtr<ID3D12Device> gpu;
-            if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&gpu)))) return 0;
+            hr = createDevice(adapter.Get(), gpu, true);
+            if (hr == DXGI_ERROR_UNSUPPORTED) return 0;
+            check(hr, "D3D12CreateDevice (FL 12_0)");
             return probe(gpu.Get());
         }
         return 0;
     } catch (const std::exception& e) { strncpy_s(startError, e.what(), _TRUNCATE); }
     catch (...) { strcpy_s(startError, "GPU capability query failed"); }
     return -1;
+}
+
+NFG int NfgInvalidRedist() {
+    std::lock_guard guard(gate);
+    return invalidRedist;
+}
+
+NFG int NfgD3D11Output() {
+    std::lock_guard guard(gate);
+    return live && live->presentsOn11();
 }
 
 NFG int NfgNvidiaMax(HMODULE runtime, unsigned deviceId) {

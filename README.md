@@ -1,14 +1,14 @@
 # Native Frame Generation for SPT 5
 
-**1.2.1 · Windows x64 · SPT 5.0.0 · EFT 1.3.5.1.48982 · Unity 6000.5.7f1**
+**1.2.2 · Windows x64 · SPT 5.0.x · EFT 1.3.5.1.48982 · Unity 6000.5.7f1**
 
-Experimental client plugin. [Forge description](modpage.md) · [Releases](https://github.com/CJ-SPT/NativeFrameGen/releases) · [Patch notes](PATCHNOTES-1.2.1.md)
+Experimental client plugin. [Forge description](modpage.md) · [Releases](https://github.com/CJ-SPT/NativeFrameGen/releases) · [Patch notes](PATCHNOTES-1.2.2.md)
 
 > **Use `fps 1` in a raid.** With DLSS, FSR or standalone Frame Warp, Tarkov’s counter shows submitted FPS, base FPS, frame times and input-to-present delay. See [Checking performance](#checking-performance).
 
 ## Compatibility checker
 
-**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.1/NativeFrameGen-Checker-1.2.1.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
+**Check your GPU first** with the [optional Windows compatibility checker](https://github.com/CJ-SPT/NativeFrameGen/releases/download/V1.2.2/NativeFrameGen-Checker-1.2.2.zip). Extract the entire checker ZIP into its own folder and run `NativeFrameGen-Checker.exe`. It works without SPT installed. Select the GPU Tarkov uses to see which features and multipliers are available. Use **Copy report** to share the results.
 
 **Available** means a runtime check passed on this GPU and driver. **Unavailable** means a requirement was missing. **Check in game** covers features such as DLAA that need the game’s renderer for confirmation. **Unverified** indicates a failed check, such as a missing DLL. The checker leaves game settings alone and measures no in-raid frame rates.
 
@@ -17,6 +17,18 @@ For a report on every adapter, run `NativeFrameGen-Checker.exe --report report.t
 ## Installation
 
 Close SPT and extract the ZIP into the SPT root. Keep all ten files in `BepInEx/plugins/NativeFrameGen/`, including the `FrameWarp` subfolder. No server changes, driver profile edits or replacements for Tarkov's DLSS or Reflex files are needed. To uninstall, close the game and delete this plugin folder. Optionally delete `BepInEx/config/com.cj.nativeframegen.cfg` to reset the saved preferences.
+
+If an earlier SPT 5.0.x archive contains only nine files, the missing file is `FrameWarp/nvngx_latewarp.dll`. With the game closed, extract the complete mod ZIP or copy just `runtimes/nvngx_latewarp.dll` from the 1.2.2 checker into that subfolder. Keep the checker itself outside SPT.
+
+## Checker passes but the game reports 0x887E0003
+
+`D3D12_ERROR_INVALID_REDIST` means Windows could not use the game's [DirectX 12 Agility SDK configuration](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/). The checker runs in its own process. It can pass while Tarkov's DirectX 12 device fails to start. DLAA runs on the game's DirectX 11 renderer and can still work.
+
+1. Close the game. In the SPT folder containing `EscapeFromTarkov.exe`, check `D3D12\D3D12Core.dll`. EFT **1.3.5.1.48982** requests SDK **618**. The matching x64 file here is version **1.618.1.0**.
+2. If the file is missing or mismatched, restore it from a verified copy of the same game build. For **48982** you can also open [Microsoft's 1.618.1 package](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.618.1) as a ZIP and extract only `build/native/bin/x64/D3D12Core.dll` to that folder. Leave Windows system files alone.
+3. Restart and check `BepInEx/LogOutput.log`. Reselect the desired mode if it reverted to Off. If the error persists, include the file version and the Native Frame Generation startup lines in your report.
+
+On this build, only that specific error triggers a retry on the same GPU using the Windows DirectX 12 runtime for DLSS frame generation, XeSS and Frame Warp. This requires [independent device support](https://microsoft.github.io/DirectX-Specs/d3d/IndependentDevices.html). FSR frame generation stays unavailable until the game runtime works again because FidelityFX 3.1.5 can crash during its first dispatch on the fallback device. FSR upscaling is unaffected.
 
 ## Graphics settings
 
@@ -34,7 +46,7 @@ Close SPT and extract the ZIP into the SPT root. Keep all ten files in `BepInEx/
 | Intel XeSS (2x) | Generates one intermediate using XeSS-FG and Xe Low Latency (XeLL). Turn NVIDIA Reflex off. |
 | Intel XeSS (3x–4x) | Generates two or three intermediates on GPUs that report support for Intel Multi Frame Generation. |
 
-The plugin checks NVIDIA and Intel support independently at startup and again on the game's rendering device. An unsupported saved choice resolves to Off. AMD FSR remains available independently of both runtimes. For missing NVIDIA modes, check driver support, hardware-accelerated GPU scheduling and the plugin log.
+The plugin checks NVIDIA and Intel support independently at startup and again on the game's rendering device. An unsupported saved choice resolves to Off. AMD FSR frame generation requires a working game DirectX 12 runtime. For missing NVIDIA modes, check the plugin log, driver support and hardware-accelerated GPU scheduling.
 
 **For Intel XeSS**, select FSR 3.0, DLSS or DLAA as usual, turn **NVIDIA Reflex** off if present, then pick **Intel XeSS (2x)** under **Frame Generation** and save. The plugin leaves the Reflex setting under your control and suspends XeSS while Reflex is on. [Intel's XeSS-FG guide](https://github.com/intel/xess/blob/v3.0.2/doc/xess_fg_developer_guide_english.md) lists Shader Model 6.4 support for non-Intel GPUs and a maximum of 2x on those GPUs. This integration adds frame generation only.
 
@@ -113,9 +125,15 @@ In Dynamic mode, look for `Dynamic target` and the latest multiplier. The multip
 
 Start at 2x. At 90 game FPS a 180 Hz display already has room for only one extra frame per input. Additional generation costs GPU time and can increase input delay. The tests below measure synthetic output and submissions. In-raid smoothness, latency, optics, HUD quality and the live dropdown still need game testing.
 
-## RTSS and raid startup
+## RTSS and crashes during raids
 
-If the game crashes just after spawning with **RivaTuner Statistics Server** active, try the [optional RTSS profile](Compatibility/RTSS/README.txt). It keeps RTSS running and selects its native D3D12 overlay renderer for `EscapeFromTarkov.exe`. This change is separate from the mod installation.
+**Frame Generation → Off** still runs the presenter if **NVIDIA Reflex 2 (Frame Warp)** is enabled. To stop the presenter completely, switch both off and save. You can leave DLAA enabled.
+
+Start **RivaTuner Statistics Server** before launching Tarkov. When version 1.2.2 detects the RTSS hook at capture startup, it uses a separate Direct3D 11 device on the same GPU for final presentation. This covers standalone Frame Warp, DLSS with or without Frame Warp and FSR. Frame generation still runs on Direct3D 12. XeSS retains Intel's Direct3D 12 swap chain.
+
+Check `BepInEx/LogOutput.log` for `RTSS detected. Using Direct3D 11 for final presentation.` If you started RTSS after capture began, restart Tarkov so the hook can be detected when the presenter starts.
+
+For XeSS or earlier SPT 5 releases, the [optional RTSS profile](Compatibility/RTSS/README.txt) selects RTSS's native D3D12 overlay renderer for `EscapeFromTarkov.exe`. This setting covers the original standalone Frame Warp chain too. It has no effect on the new D3D11 output path.
 
 Close the game and exit RTSS. Copy [EscapeFromTarkov.exe.cfg](Compatibility/RTSS/EscapeFromTarkov.exe.cfg) into the RTSS **Profiles** directory. If a profile already exists, back it up and merge the setting into its `[RendererDirect3D12]` section instead of overwriting it. Restart RTSS and SPT. Other installs using the same executable name also use this profile.
 
@@ -140,9 +158,15 @@ Keep the project under `<SPT>/Development`. Use PowerShell 7.3+, a .NET 10 SDK o
 pwsh -NoProfile -File .\Build.ps1 -Test
 ```
 
-This command builds both DLLs, exercises the presenter in a hidden window and packages the mod as `artifacts/NativeFrameGen-1.2.1.zip` and `artifacts/NativeFrameGen.zip`. It also produces the optional `artifacts/NativeFrameGen-RTSS.zip` separately. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
+This command builds both DLLs and exercises the presenter in a hidden window. Add `-Deploy` with SPT closed to install the mod. Deployment leaves RTSS settings alone. Omitting `-Test` only skips tests. Building the managed solution alone leaves the native bridge unchanged.
 
-For a complete release ZIP, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"` using the signed NVIDIA 310.7.0 runtime. The build checks its hash and signature, includes it under `FrameWarp/` and uses it for `-Test` and `-Deploy`. Omitting the parameter produces a development ZIP without Frame Warp. The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA and delayed camera input. The tests cannot measure end-to-end latency or confirm live raid behavior.
+The build looks for NVIDIA's 310.7.0 runtime at `<SPT>/BepInEx/plugins/NativeFrameGen/FrameWarp/nvngx_latewarp.dll`. To use another copy, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.dll"`. The build verifies the signature and hash before using the DLL for tests, packaging and deployment. A failed check stops the build.
+
+With the verified runtime, the build writes `artifacts/NativeFrameGen-1.2.2.zip` and `artifacts/NativeFrameGen.zip` with all ten files, plus the separate `artifacts/NativeFrameGen-RTSS.zip`. If no runtime is installed or supplied, the build writes only `artifacts/NativeFrameGen-dev.zip` without Frame Warp and leaves existing release ZIPs untouched.
+
+The optional tests in `artifacts/framewarp-tests` check camera displacement, HUD and near-depth markers, stale updates, cuts, standalone output, DLSS 2x, Dynamic, native DLAA and delayed camera input. The tests cannot measure end-to-end latency or confirm live raid behavior.
+
+The bridge builds against the pinned [DirectX header](https://github.com/microsoft/DirectX-Headers/tree/v1.618.2) for the current device factory interface. The test build also runs `artifacts/InvalidRedist.exe`, a separate presenter that requests a missing Agility runtime and checks the FSR error. To test recovery on a supported GPU, run it from `artifacts` with `--nvidia` or `--intel`. For `--warp --nvidia`, run `..\InvalidRedist.exe` from `artifacts/framewarp-tests`. The tests leave the game files unchanged.
 
 [Sdk.ps1](Sdk.ps1) caches pinned [AMD FidelityFX SDK v2.0.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.0.0) and [NVIDIA DLSS SDK 310.9.16](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689) components after checking hashes and runtime signatures. The release includes [AMD's notice](AMD-LICENSE.md) and the [NVIDIA RTX SDK license](https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt). This software contains source code provided by NVIDIA Corporation. Review the SDK distribution and attribution terms before publication.
 
@@ -165,6 +189,10 @@ For a complete release ZIP, pass `-FrameWarpRuntime "C:\path\to\nvngx_latewarp.d
 - [Dynamic.h](Native/Dynamic.h) uses Unity’s unscaled frame interval, carries fractional counts across consecutive pairs and bounds each count by the GPU limit. Within the supported range, the presenter targets a uniform gap between submissions across multiplier changes. At 180 Hz that gap is 5.56 ms. Individual originals can shift by up to half a refresh interval from rounding alone. At fractional rates between 1x and 2x, the bridge keeps NGX history current even on pairs that submit only the original. It skips evaluations during sustained bypass and resets history on re-entry.
 - [Presenter.cpp](Tests/Presenter.cpp) tests the bound back buffer and explicit copy paths, blank inputs, resets, pause, stale callbacks, resume and teardown. A separate test build with [PixelCheck.h](Tests/PixelCheck.h) reads a scanline of each generated image. It checks a 129-pixel target within 1.5 pixels of its expected center and 6 pixels of its width. This readback is excluded from the packaged bridge.
 - [Dlaa.h](Tests/Dlaa.h) hosts the installed `DLSSImporter.dll` on the test D3D11 device and feeds its native-resolution output into the same pixel checks. This exercises the native graphics path. The in-game menu, camera transitions and visual quality still need a live raid check.
+
+The normal test suite forces D3D11 output in `artifacts/compat11` and checks that the first two copied scanlines match the shared image. It exercises simultaneous presentation, pauses and resume with standalone Frame Warp, DLSS 2x and Dynamic at 2560 × 1440 with DLAA when the corresponding features are available.
+
+To check automatic detection with RTSS running, use the release bridge in `artifacts/framewarp-tests`. Run `.\Presenter.exe --dlaa "<absolute path to EscapeFromTarkov_Data\Plugins\x86_64>" --rtss --warp --nvidia`. Look for `RTSS active on D3D11 host` and `concurrent host and D3D11 output`. Mode 11 is standalone, 2 is DLSS 2x and 10 is Dynamic. Standalone should have zero extra presents.
 
 The XeSS suite also runs DLSS Balanced preset K with a 1114 × 626 input and 1920 × 1080 output. For a separate visible RTSS test, copy the optional profile to RTSS's Profiles directory as `Presenter.exe.cfg` and enable the FPS display. From `artifacts`, run `./Presenter.exe --balanced "<absolute path to EscapeFromTarkov_Data\Plugins\x86_64>" --rtss --intel`. The test warms up the D3D11 host, checks that RTSS is attached, then presents both swap chains concurrently. Check for `d3d11on12.dll absent` and a final PASS. Remove the temporary test profile afterwards.
 

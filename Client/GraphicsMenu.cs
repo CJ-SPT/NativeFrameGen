@@ -217,6 +217,8 @@ internal sealed class GraphicsMenu(ModeSetting mode, GenerationMode[] choices, M
         bool reflexConflict = selected.IsIntel() && reflexOn;
         // Keep other backends selectable while XeSS waits for Reflex to be disabled.
         string text = reason ?? (reflexConflict ? Availability.ReflexIssue : Description);
+        if (reason == null && selected == GenerationMode.Off && Array.IndexOf(choices, GenerationMode.FSR2x) < 0)
+            text = Availability.RedistIssue;
         if (reason == null && (_draft.Mode ?? mode.Value) == GenerationMode.DLSSDynamic)
             text = targetFps.Value == 0 ? DynamicDescription :
                 $"The mod adjusts DLSS Multi Frame Generation to target {targetFps.Value} FPS. " +

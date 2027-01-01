@@ -68,6 +68,8 @@ internal sealed unsafe class Bridge
     private readonly delegate* unmanaged<nint, nint, uint, uint, int> _intelMax;
     private readonly delegate* unmanaged<int, int, void> _simulation;
     private readonly delegate* unmanaged<nint, uint, int> _nvidiaMax;
+    private readonly delegate* unmanaged<int> _invalidRedist;
+    private readonly delegate* unmanaged<int> _d3d11Output;
     internal readonly nint Callback;
     private readonly delegate* unmanaged<nint, int, nint, nint, nint, nint, nint, nint, nint, int> _start;
     private readonly delegate* unmanaged<int, int, Matrix4x4*, int, float, void> _lateCamera;
@@ -94,6 +96,8 @@ internal sealed unsafe class Bridge
         _intelMax = (delegate* unmanaged<nint, nint, uint, uint, int>)Find("NfgIntelMax");
         _simulation = (delegate* unmanaged<int, int, void>)Find("NfgSimulation");
         _nvidiaMax = (delegate* unmanaged<nint, uint, int>)Find("NfgNvidiaMax");
+        _invalidRedist = (delegate* unmanaged<int>)Find("NfgInvalidRedist");
+        _d3d11Output = (delegate* unmanaged<int>)Find("NfgD3D11Output");
         _frame = (delegate* unmanaged<int, Frame*, float, int>)Find("NfgFrameV3");
         _pause = (delegate* unmanaged<int, void>)Find("NfgPause");
         _stats = (delegate* unmanaged<Stats>)Find("NfgStats");
@@ -113,6 +117,9 @@ internal sealed unsafe class Bridge
                 : $"Unexpected {name}. Reinstall Native Frame Generation.");
         return NativeLibrary.Load(file);
     }
+
+    public bool InvalidRedist => _invalidRedist() != 0;
+    public bool D3D11Output => _d3d11Output() != 0;
 
     public int NvidiaMaximum(uint deviceId)
     {
